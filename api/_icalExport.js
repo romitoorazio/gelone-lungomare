@@ -292,7 +292,8 @@ export async function sendIcal(req, res, requestedUnitId = DEFAULT_UNIT_ID, expl
       const checkIn = formatDateForIcs(group.startDate);
       const checkOut = formatDateForIcs(addOneDay(group.endDate));
       const uidBase = group.bookingId || `${unit.id}-${group.startDate}-${group.endDate}-${index}`;
-      const includeGuestDetails = !target;
+      // Every iCal feed is an availability feed; never disclose guest identity.
+      const includeGuestDetails = false;
 
       const description = [
         `Struttura: ${unitName}`,
