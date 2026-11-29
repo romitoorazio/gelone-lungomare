@@ -44,7 +44,6 @@ export async function rescheduleBooking({
       unitId, date, bookingId: booking.id,
       status: current.status || "confirmed_direct",
       source: current.source || "manual",
-      guestName: bookingUpdate.guestName || current.guestName || "Prenotazione",
       updatedAt: serverTimestamp(),
     };
     if (!snap.exists()) fields.createdAt = serverTimestamp();
