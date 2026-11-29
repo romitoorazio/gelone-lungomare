@@ -4804,15 +4804,27 @@ wifiName: settings.wifiName || "",
           </TabButton>
         </div>
 
-        {message && (
-          <div className="mt-6 rounded-2xl border border-green-200 bg-green-50 p-4 text-green-900">
-            {message}
-          </div>
-        )}
-
-        {error && (
-          <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 p-4 text-red-900">
-            {error}
+        {/* Persistent feedback remains visible near the action, regardless of scroll position. */}
+        {(message || error) && (
+          <div className="pms-feedback-stack" aria-label="Esito operazioni">
+            {error && (
+              <div className="pms-feedback pms-feedback-error">
+                <div role="alert" className="min-w-0 flex-1">
+                  <p className="font-bold">Attenzione</p>
+                  <p>{error}</p>
+                </div>
+                <button type="button" className="pms-feedback-close" aria-label="Chiudi avviso" onClick={() => setError("")}>×</button>
+              </div>
+            )}
+            {message && (
+              <div className="pms-feedback pms-feedback-message">
+                <div role="status" aria-live="polite" className="min-w-0 flex-1">
+                  <p className="font-bold">Esito operazione</p>
+                  <p>{message}</p>
+                </div>
+                <button type="button" className="pms-feedback-close" aria-label="Chiudi messaggio" onClick={() => setMessage("")}>×</button>
+              </div>
+            )}
           </div>
         )}
 
@@ -7326,7 +7338,7 @@ wifiName: settings.wifiName || "",
               </div>
 
               <div className="mt-6 overflow-x-auto">
-                <table className="pms-bookings-table w-full min-w-[1250px] border-collapse text-left">
+                <table className="pms-bookings-table w-full border-collapse text-left">
                   <thead>
                     <tr className="border-b border-[#e4d8c2] text-sm uppercase tracking-[0.15em] text-[#9b6b25]">
                       <th className="py-3">Alloggio</th>
@@ -7393,7 +7405,7 @@ wifiName: settings.wifiName || "",
                           </td>
                           <td className="py-4">{formatEuro(booking.totalPrice)}</td>
                           <td className="py-4">
-                            <div className="flex flex-wrap gap-2">
+                            <div className="pms-booking-actions flex flex-wrap gap-2">
                               <SmallButton
                                 onClick={() => {
                                   setSelectedBookingId(booking.id);
