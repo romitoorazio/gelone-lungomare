@@ -3147,6 +3147,7 @@ wifiName: settings.wifiName || "",
     const nights = getNightDates(newBooking.checkIn, newBooking.checkOut);
 
     try {
+      if (!units.some((unit) => unit.id === selectedUnitId)) throw new Error("Seleziona un alloggio specifico.");
       const occupied = await getOccupiedNights(nights);
 
       if (occupied.length > 0) {
@@ -3156,7 +3157,8 @@ wifiName: settings.wifiName || "",
         return;
       }
 
-      const bookingRef = await addDoc(collection(db, "bookings"), {
+      const bookingRef = doc(collection(db, "bookings"));
+      const bookingData = {
         unitId: selectedUnitId,
         unitName: selectedUnit.name,
         guestName: newBooking.guestName || "Prenotazione manuale",
@@ -3175,12 +3177,17 @@ wifiName: settings.wifiName || "",
         internalNotes: "",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
 
-      const batch = writeBatch(db);
-
-      nights.forEach((night) => {
-        batch.set(doc(db, "nights", `${selectedUnitId}_${night}`), {
+      await runTransaction(db, async (tx) => {
+        const refs = nights.map((night) => doc(db, "nights", `${selectedUnitId}_${night}`));
+        const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+        if (snapshots.some((snap) => snap.exists() && !["cancelled", "canceled", "deleted", "available", "rejected", "declined"].includes(String(snap.data()?.status || "").toLowerCase()))) {
+          throw new Error("Le date non sono più disponibili: aggiorna il calendario.");
+        }
+        tx.set(bookingRef, bookingData);
+        nights.forEach((night, index) => {
+          tx.set(refs[index], {
           unitId: selectedUnitId,
           date: night,
           bookingId: bookingRef.id,
@@ -3188,10 +3195,9 @@ wifiName: settings.wifiName || "",
           source: newBooking.source,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+          });
         });
       });
-
-      await batch.commit();
 
       await addActivityLog("created_booking", {
         id: bookingRef.id,
@@ -3231,7 +3237,7 @@ wifiName: settings.wifiName || "",
       setActiveTab("calendar");
     } catch (err) {
       console.error(err);
-      setError("Errore durante la creazione della prenotazione.");
+      setError("Operazione non completata: " + describeBookingError(err));
     }
   }
 
@@ -3252,6 +3258,7 @@ wifiName: settings.wifiName || "",
     const nights = getNightDates(blockForm.checkIn, blockForm.checkOut);
 
     try {
+      if (!units.some((unit) => unit.id === selectedUnitId)) throw new Error("Seleziona un alloggio specifico.");
       const occupied = await getOccupiedNights(nights);
 
       if (occupied.length > 0) {
@@ -3263,7 +3270,8 @@ wifiName: settings.wifiName || "",
         return;
       }
 
-      const bookingRef = await addDoc(collection(db, "bookings"), {
+      const bookingRef = doc(collection(db, "bookings"));
+      const bookingData = {
         unitId: selectedUnitId,
         unitName: selectedUnit.name,
         guestName: "Blocco manuale",
@@ -3282,24 +3290,27 @@ wifiName: settings.wifiName || "",
         internalNotes: "",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
 
-      const batch = writeBatch(db);
-
-      nights.forEach((night) => {
-        batch.set(doc(db, "nights", `${selectedUnitId}_${night}`), {
+      await runTransaction(db, async (tx) => {
+        const refs = nights.map((night) => doc(db, "nights", `${selectedUnitId}_${night}`));
+        const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+        if (snapshots.some((snap) => snap.exists() && !["cancelled", "canceled", "deleted", "available", "rejected", "declined"].includes(String(snap.data()?.status || "").toLowerCase()))) {
+          throw new Error("Le date non sono più disponibili: aggiorna il calendario.");
+        }
+        tx.set(bookingRef, bookingData);
+        nights.forEach((night, index) => {
+          tx.set(refs[index], {
           unitId: selectedUnitId,
           date: night,
           bookingId: bookingRef.id,
           status: "blocked",
           source: "manual",
-          guestName: "Blocco manuale",
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+          });
         });
       });
-
-      await batch.commit();
 
       await addActivityLog("created_block", {
         id: bookingRef.id,
@@ -3324,7 +3335,7 @@ wifiName: settings.wifiName || "",
       setActiveTab("calendar");
     } catch (err) {
       console.error(err);
-      setError("Errore durante il blocco date.");
+      setError("Operazione non completata: " + describeBookingError(err));
     }
   }
 
@@ -3337,32 +3348,43 @@ wifiName: settings.wifiName || "",
     }
 
     try {
-      const batch = writeBatch(db);
-
-      batch.update(doc(db, "bookings", booking.id), {
+      await runTransaction(db, async (tx) => {
+      const bookingRef = doc(db, "bookings", booking.id);
+      const current = await tx.get(bookingRef);
+      if (!current.exists() || !["pending_direct", "pending", "pending_payment"].includes(current.data()?.status) ||
+          current.data()?.checkIn !== booking.checkIn || current.data()?.checkOut !== booking.checkOut) {
+        throw new Error("Prenotazione non più confermabile: ricarica la pagina.");
+      }
+      const unitId = current.data()?.unitId || UNIT_ID;
+      const dates = getNightDates(booking.checkIn, booking.checkOut);
+      const refs = dates.map((night) => doc(db, "nights", `${unitId}_${night}`));
+      const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+      if (snapshots.some((snap) => snap.exists() && snap.data()?.bookingId !== booking.id)) {
+        throw new Error("Conflitto di disponibilità: una notte appartiene a un'altra prenotazione.");
+      }
+      tx.update(bookingRef, {
         status: "confirmed_direct",
         confirmedAt: serverTimestamp(),
         confirmedBy: user?.email || "",
         updatedAt: serverTimestamp(),
       });
 
-      getNightDates(booking.checkIn, booking.checkOut).forEach((night) => {
-        batch.set(
-          doc(db, "nights", `${booking.unitId || selectedUnitId}_${night}`),
+      dates.forEach((night, index) => {
+        tx.set(
+          refs[index],
           {
-            unitId: booking.unitId || selectedUnitId,
+            unitId,
             date: night,
             bookingId: booking.id,
             status: "confirmed_direct",
             source: booking.source || "manual",
-            guestName: booking.guestName || "Prenotazione confermata",
             updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
       });
 
-      await batch.commit();
+      });
 
       const emailResult = await sendGuestBookingEmail(
         "/api/send-confirmation-email",
@@ -3382,7 +3404,7 @@ wifiName: settings.wifiName || "",
       );
     } catch (err) {
       console.error(err);
-      setError("Errore durante la conferma della prenotazione.");
+      setError("Conferma non completata: " + describeBookingError(err));
     }
   }
 
