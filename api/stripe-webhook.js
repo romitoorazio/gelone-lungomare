@@ -419,6 +419,23 @@ async function markBookingPaid(adminDb, session, event) {
       ? "confirmed_direct"
       : currentStatus || "confirmed_direct";
 
+    const nightRefs = unitId ? nights.map((night) => adminDb.collection("nights").doc(`${unitId}_${night}`)) : [];
+    const nightSnapshots = await Promise.all(nightRefs.map((ref) => transaction.get(ref)));
+    const terminal = ["cancelled", "canceled", "deleted", "available", "rejected", "declined"].includes(currentStatus);
+    const conflict = terminal || !unitId || !nights.length || nightSnapshots.some((snap) => snap.exists && snap.data()?.bookingId !== bookingId);
+    if (conflict) {
+      transaction.set(eventRef, {
+        eventId: event.id, type: event.type, bookingId, status: "payment_requires_review",
+        stripeSessionId: session.id, paidAmount, createdAt: FieldValue.serverTimestamp(),
+      });
+      transaction.update(bookingRef, {
+        paymentReviewRequired: true, paymentReviewReason: "Pagamento ricevuto ma disponibilità non confermabile.",
+        paymentReviewSessionId: session.id, paymentReviewAmount: paidAmount, updatedAt: FieldValue.serverTimestamp(),
+      });
+      result = { updated: false, bookingId, reason: "Pagamento ricevuto: verifica manuale disponibilità necessaria." };
+      return;
+    }
+
     transaction.update(bookingRef, {
       status: nextStatus,
       paymentProvider: "stripe",
