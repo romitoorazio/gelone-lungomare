@@ -1,3 +1,4 @@
+import { createDailyBackup } from "./_pmsBackup.js";
 import syncCalendarsHandler from "./sync-calendars.js";
 import { FieldValue, getFirebaseAdminDb } from "./_firebaseAdmin.js";
 
@@ -437,6 +438,31 @@ export default async function handler(req, res) {
   }
 
   const mode = String(req.query?.mode || req.query?.action || "").trim();
+
+  // Run independently from the sync and reminder results. Only an authenticated
+  // scheduled cron or explicit backup request may trigger a backup.
+  if (mode === "backup" || (authorizedByCron && !mode)) {
+    let backupResult;
+    try {
+      const adminDb = getFirebaseAdminDb();
+      backupResult = await createDailyBackup(adminDb);
+      if (!backupResult.skipped) await adminDb.collection("maintenanceLogs").add({
+        type: "backup", action: "daily_backup", ...backupResult,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      console.error("Backup PMS non completato:", error?.code || "backup_error");
+      backupResult = { ok: false, reason: "Backup non completato: verificare bucket, permessi e log." };
+      try {
+        await getFirebaseAdminDb().collection("maintenanceLogs").add({
+          type: "backup", action: "daily_backup", ...backupResult,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } catch {}
+    }
+    if (mode === "backup") return json(res, backupResult.ok ? 200 : 503, backupResult);
+  }
+
 
   if (mode === "arrival-reminders" || mode === "arrivals") {
     try {
