@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
 import {
   getIdToken,
   onAuthStateChanged,
@@ -602,6 +603,8 @@ export default function Admin() {
   const [activeTab, setActiveTab] = useState("dashboard");
   const [selectedUnitId, setSelectedUnitId] = useState(UNIT_ID);
   const [selectedBookingId, setSelectedBookingId] = useState("");
+  const [bookingDetailFeedback, setBookingDetailFeedback] = useState(null);
+  const [bookingDetailSaving, setBookingDetailSaving] = useState(false);
   const [bookingSearch, setBookingSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("active");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -3674,10 +3677,21 @@ wifiName: settings.wifiName || "",
 
   async function saveBookingDetails(event) {
     event.preventDefault();
+    if (bookingDetailSaving) return;
     clearMessages();
+    const bookingId = selectedBookingId;
+    const reportDetailError = (text) => {
+      setError(text);
+      setBookingDetailFeedback({ bookingId, kind: "error", text });
+    };
+    const reportDetailMessage = (text, kind = "success") => {
+      setMessage(text);
+      setBookingDetailFeedback({ bookingId, kind, text });
+    };
+    setBookingDetailFeedback(null);
 
     if (!selectedBooking) {
-      setError("Seleziona una prenotazione.");
+      reportDetailError("Seleziona una prenotazione.");
       return;
     }
 
@@ -3688,19 +3702,19 @@ wifiName: settings.wifiName || "",
     const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 
     if (!isoDate.test(newCheckIn) || !isoDate.test(newCheckOut)) {
-      setError("Date non valide. Usa il formato AAAA-MM-GG.");
+      reportDetailError("Date non valide. Usa il formato AAAA-MM-GG.");
       return;
     }
 
     if (newCheckOut <= newCheckIn) {
-      setError("La partenza deve essere successiva all'arrivo.");
+      reportDetailError("La partenza deve essere successiva all'arrivo.");
       return;
     }
 
     const datesChanged = newCheckIn !== oldCheckIn || newCheckOut !== oldCheckOut;
 
-    if (datesChanged && ["cancelled", "blocked"].includes(String(selectedBooking.status || ""))) {
-      setError("Non puoi modificare le date di una prenotazione annullata o di un blocco.");
+    if (datesChanged && !canEditBookingDates(selectedBooking)) {
+      reportDetailError("Non puoi modificare le date di una prenotazione annullata o di un blocco importato.");
       return;
     }
 
@@ -3708,7 +3722,7 @@ wifiName: settings.wifiName || "",
     const newNights = getNightDates(newCheckIn, newCheckOut);
 
     if (datesChanged && newNights.length === 0) {
-      setError("Intervallo date non valido.");
+      reportDetailError("Intervallo date non valido.");
       return;
     }
 
@@ -3716,29 +3730,10 @@ wifiName: settings.wifiName || "",
     const addedNights = newNights.filter((night) => !oldNights.includes(night));
     const releasedNights = oldNights.filter((night) => !newNights.includes(night));
 
+    setBookingDetailSaving(true);
+    setBookingDetailFeedback({ bookingId, kind: "pending", text: "Salvataggio in corso..." });
     try {
       if (datesChanged) {
-        const occupied = [];
-
-        for (const night of addedNights) {
-          const nightSnap = await getDoc(doc(db, "nights", unitId + "_" + night));
-
-          if (nightSnap.exists()) {
-            const data = nightSnap.data() || {};
-            if (data.bookingId && data.bookingId !== selectedBooking.id) {
-              occupied.push(night);
-            }
-          }
-        }
-
-        if (occupied.length > 0) {
-          setError(
-            "Non posso modificare: queste nuove notti risultano già occupate: " +
-              occupied.map(formatDate).join(", ")
-          );
-          return;
-        }
-
         const externalWarning =
           ["booking", "airbnb", "booking_ical", "airbnb_ical", "imported_ical"].includes(
             String(selectedBooking.source || selectedBooking.status || "")
@@ -3772,7 +3767,7 @@ wifiName: settings.wifiName || "",
         );
 
         if (!confirmed) {
-          setMessage("Modifica date interrotta.");
+          reportDetailMessage("Modifica date interrotta. Nessuna modifica salvata.", "info");
           return;
         }
       }
@@ -3799,34 +3794,25 @@ wifiName: settings.wifiName || "",
         bookingUpdate.dateChangedAt = serverTimestamp();
         bookingUpdate.dateChangedBy = user?.email || "";
 
-        const batch = writeBatch(db);
-
-        oldNights.forEach((night) => {
-          batch.delete(doc(db, "nights", unitId + "_" + night));
-        });
-
-        batch.update(doc(db, "bookings", selectedBooking.id), bookingUpdate);
-
-        newNights.forEach((night) => {
-          batch.set(
-            doc(db, "nights", unitId + "_" + night),
-            {
-              unitId,
-              date: night,
-              bookingId: selectedBooking.id,
-              status: selectedBooking.status || "confirmed_direct",
-              source: selectedBooking.source || "manual",
-              guestName: detailForm.guestName || selectedBooking.guestName || "Prenotazione",
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        });
-
-        await batch.commit();
+        await runTransaction(db, (tx) => rescheduleBooking({
+          tx,
+          bookingRef: doc(db, "bookings", selectedBooking.id),
+          nightRef: (night) => doc(db, "nights", unitId + "_" + night),
+          booking: selectedBooking,
+          unitId,
+          oldNights,
+          newNights,
+          bookingUpdate,
+          formatDate,
+          serverTimestamp,
+        }));
       } else {
         await updateDoc(doc(db, "bookings", selectedBooking.id), bookingUpdate);
       }
+
+      reportDetailMessage(datesChanged
+        ? "Salvataggio riuscito. Arrivo: " + formatDate(newCheckIn) + " — Partenza: " + formatDate(newCheckOut) + "."
+        : "Dettagli prenotazione salvati correttamente.");
 
       await addActivityLog(datesChanged ? "updated_booking_dates" : "updated_booking_details", selectedBooking, {
         paymentStatus: detailForm.paymentStatus || "unpaid",
@@ -3843,14 +3829,12 @@ wifiName: settings.wifiName || "",
         addedNights,
       });
 
-      setMessage(
-        datesChanged
-          ? "Dettagli e date prenotazione aggiornati."
-          : "Dettagli prenotazione aggiornati."
-      );
+
     } catch (err) {
       console.error(err);
-      setError("Errore durante il salvataggio dei dettagli.");
+      reportDetailError("Errore durante il salvataggio dei dettagli: " + describeBookingError(err));
+    } finally {
+      setBookingDetailSaving(false);
     }
   }
 
@@ -8006,6 +7990,11 @@ wifiName: settings.wifiName || "",
 
                 <form
                   onSubmit={saveBookingDetails}
+                  onInvalidCapture={(event) => {
+                    const text = event.target.validationMessage || "Controlla i campi evidenziati.";
+                    setBookingDetailFeedback({ bookingId: selectedBookingId, kind: "error", text });
+                  }}
+                  aria-busy={bookingDetailSaving}
                   className="mt-6 grid gap-4 md:grid-cols-2"
                 >
                   <FormField label="Nome ospite">
@@ -8152,11 +8141,27 @@ wifiName: settings.wifiName || "",
                   <div className="flex flex-wrap gap-3 md:col-span-2">
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-2 rounded-full bg-[#0a1d35] px-6 py-4 font-bold text-white"
+                      disabled={bookingDetailSaving}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#0a1d35] px-6 py-4 font-bold text-white disabled:cursor-wait disabled:opacity-60"
                     >
                       <Save size={18} />
-                      Salva dettagli
+                      {bookingDetailSaving ? "Salvataggio..." : "Salva dettagli"}
                     </button>
+                    {bookingDetailFeedback?.bookingId === selectedBookingId && (
+                      <div
+                        role={bookingDetailFeedback.kind === "error" ? "alert" : "status"}
+                        aria-live={bookingDetailFeedback.kind === "error" ? "assertive" : "polite"}
+                        className={`basis-full rounded-2xl border p-4 text-sm font-semibold ${
+                          bookingDetailFeedback.kind === "error"
+                            ? "border-red-200 bg-red-50 text-red-900"
+                            : bookingDetailFeedback.kind === "success"
+                              ? "border-green-200 bg-green-50 text-green-900"
+                              : "border-[#d7c49f] bg-[#faf6ee] text-[#0a1d35]"
+                        }`}
+                      >
+                        {bookingDetailFeedback.text}
+                      </div>
+                    )}
 
                     {["pending_direct", "pending"].includes(selectedBooking.status) && (
                       <SmallButton
