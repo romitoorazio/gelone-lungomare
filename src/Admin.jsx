@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
 import {
   getIdToken,
   onAuthStateChanged,
@@ -3699,8 +3700,8 @@ wifiName: settings.wifiName || "",
 
     const datesChanged = newCheckIn !== oldCheckIn || newCheckOut !== oldCheckOut;
 
-    if (datesChanged && ["cancelled", "blocked"].includes(String(selectedBooking.status || ""))) {
-      setError("Non puoi modificare le date di una prenotazione annullata o di un blocco.");
+    if (datesChanged && !canEditBookingDates(selectedBooking)) {
+      setError("Non puoi modificare le date di una prenotazione annullata o di un blocco importato.");
       return;
     }
 
@@ -3718,27 +3719,6 @@ wifiName: settings.wifiName || "",
 
     try {
       if (datesChanged) {
-        const occupied = [];
-
-        for (const night of addedNights) {
-          const nightSnap = await getDoc(doc(db, "nights", unitId + "_" + night));
-
-          if (nightSnap.exists()) {
-            const data = nightSnap.data() || {};
-            if (data.bookingId && data.bookingId !== selectedBooking.id) {
-              occupied.push(night);
-            }
-          }
-        }
-
-        if (occupied.length > 0) {
-          setError(
-            "Non posso modificare: queste nuove notti risultano già occupate: " +
-              occupied.map(formatDate).join(", ")
-          );
-          return;
-        }
-
         const externalWarning =
           ["booking", "airbnb", "booking_ical", "airbnb_ical", "imported_ical"].includes(
             String(selectedBooking.source || selectedBooking.status || "")
@@ -3799,31 +3779,18 @@ wifiName: settings.wifiName || "",
         bookingUpdate.dateChangedAt = serverTimestamp();
         bookingUpdate.dateChangedBy = user?.email || "";
 
-        const batch = writeBatch(db);
-
-        oldNights.forEach((night) => {
-          batch.delete(doc(db, "nights", unitId + "_" + night));
-        });
-
-        batch.update(doc(db, "bookings", selectedBooking.id), bookingUpdate);
-
-        newNights.forEach((night) => {
-          batch.set(
-            doc(db, "nights", unitId + "_" + night),
-            {
-              unitId,
-              date: night,
-              bookingId: selectedBooking.id,
-              status: selectedBooking.status || "confirmed_direct",
-              source: selectedBooking.source || "manual",
-              guestName: detailForm.guestName || selectedBooking.guestName || "Prenotazione",
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        });
-
-        await batch.commit();
+        await runTransaction(db, (tx) => rescheduleBooking({
+          tx,
+          bookingRef: doc(db, "bookings", selectedBooking.id),
+          nightRef: (night) => doc(db, "nights", unitId + "_" + night),
+          booking: selectedBooking,
+          unitId,
+          oldNights,
+          newNights,
+          bookingUpdate,
+          formatDate,
+          serverTimestamp,
+        }));
       } else {
         await updateDoc(doc(db, "bookings", selectedBooking.id), bookingUpdate);
       }
@@ -3850,7 +3817,7 @@ wifiName: settings.wifiName || "",
       );
     } catch (err) {
       console.error(err);
-      setError("Errore durante il salvataggio dei dettagli.");
+      setError("Errore durante il salvataggio dei dettagli: " + describeBookingError(err));
     }
   }
 
