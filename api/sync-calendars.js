@@ -591,77 +591,44 @@ export default async function handler(req, res) {
 
       for (const event of events) {
         const bookingId = getBookingDocId(unit.id, sourceConfig.key, event.externalKey);
-        const nightRefs = event.nights.map((night) => adminDb.collection("nights").doc(`${unit.id}_${night}`));
-        const nightSnapshots = await adminDb.getAll(...nightRefs);
-        const hasConflict = nightSnapshots.some((snapshot) => {
-          if (!snapshot.exists) return false;
-          const data = snapshot.data();
-          return isActiveStatus(data?.status) && data?.bookingId && data.bookingId !== bookingId;
-        });
-
-        if (hasConflict) {
-          totals.skippedConflict += 1;
-          totals.sources[sourceConfig.key].skippedConflict += 1;
-          continue;
-        }
-
-        const batch = adminDb.batch();
-        const bookingRef = adminDb.collection("bookings").doc(bookingId);
-        const existingBookingSnapshot = await bookingRef.get();
-        const existingBookingData = existingBookingSnapshot.exists
-          ? existingBookingSnapshot.data()
-          : null;
-
-        const wasManuallyCancelledExternal =
-          existingBookingData &&
-          existingBookingData.externalKey === event.externalKey &&
-          existingBookingData.source === event.source &&
-          // Un annullamento manuale resta escluso anche se l'evento era stato
-          // precedentemente segnalato come mancante dal calendario remoto.
-          String(existingBookingData.status || "").toLowerCase() === "cancelled";
-
-        if (wasManuallyCancelledExternal) {
-          totals.skippedIgnored += 1;
-          totals.sources[sourceConfig.key].skippedIgnored += 1;
-
-          const ignoredNightSnapshots =
-            nightRefs.length > 0 ? await adminDb.getAll(...nightRefs) : [];
-          const ignoreBatch = adminDb.batch();
-          let deletedIgnoredNights = 0;
-
-          ignoredNightSnapshots.forEach((snapshot, index) => {
-            if (!snapshot.exists) return;
-            const data = snapshot.data();
-
-            if (data?.bookingId === bookingId) {
-              ignoreBatch.delete(nightRefs[index]);
-              deletedIgnoredNights += 1;
+        const outcome = await adminDb.runTransaction(async (tx) => {
+          const bookingRef = adminDb.collection("bookings").doc(bookingId);
+          const existingBookingSnapshot = await tx.get(bookingRef);
+          const existingBookingData = existingBookingSnapshot.exists ? existingBookingSnapshot.data() : null;
+          const nightRefs = event.nights.map((night) => adminDb.collection("nights").doc(`${unit.id}_${night}`));
+          const previousNights = existingBookingData
+            ? getNightDates(existingBookingData.checkIn, existingBookingData.checkOut) : [];
+          const staleRefs = previousNights.filter((night) => !event.nights.includes(night))
+            .map((night) => adminDb.collection("nights").doc(`${unit.id}_${night}`));
+          const nightSnapshots = await Promise.all(nightRefs.map((ref) => tx.get(ref)));
+          const staleSnapshots = await Promise.all(staleRefs.map((ref) => tx.get(ref)));
+          const wasManuallyCancelledExternal = existingBookingData &&
+            existingBookingData.externalKey === event.externalKey &&
+            existingBookingData.source === event.source &&
+            String(existingBookingData.status || "").toLowerCase() === "cancelled";
+          if (wasManuallyCancelledExternal) {
+            let movedDeleted = 0;
+            for (const snapshot of [...nightSnapshots, ...staleSnapshots]) {
+              if (snapshot.exists && snapshot.data()?.bookingId === bookingId) {
+                tx.delete(snapshot.ref);
+                movedDeleted++;
+              }
             }
-          });
-
-          if (deletedIgnoredNights > 0) {
-            await ignoreBatch.commit();
-            totals.movedNightsDeleted += deletedIgnoredNights;
-            totals.sources[sourceConfig.key].movedNightsDeleted += deletedIgnoredNights;
+            return { kind: "ignored", movedDeleted };
           }
-
-          continue;
-        }
-
-        const preservedStatus = getPreservedNightStatus(existingBookingData);
-        const movedDeleted = existingBookingData
-          ? await deleteMovedNightsForBooking(
-              adminDb,
-              unit.id,
-              bookingId,
-              existingBookingData.checkIn,
-              existingBookingData.checkOut,
-              event.nights,
-              batch
-            )
-          : 0;
-
-        batch.set(
+          if (nightSnapshots.some((snapshot) => snapshot.exists &&
+            isActiveStatus(snapshot.data()?.status) && snapshot.data()?.bookingId !== bookingId)) {
+            return { kind: "conflict", movedDeleted: 0 };
+          }
+          const preservedStatus = getPreservedNightStatus(existingBookingData);
+          let movedDeleted = 0;
+          for (const snapshot of staleSnapshots) {
+            if (snapshot.exists && snapshot.data()?.bookingId === bookingId) {
+              tx.delete(snapshot.ref);
+              movedDeleted++;
+            }
+          }
+        tx.set(
           bookingRef,
           {
             ...(existingBookingData ? {} : getImportedBookingCreateDefaults(event, unit)),
@@ -690,7 +657,7 @@ export default async function handler(req, res) {
 
         for (const nightRef of nightRefs) {
           const night = nightRef.id.replace(`${unit.id}_`, "");
-          batch.set(
+          tx.set(
             nightRef,
             {
               unitId: unit.id,
@@ -706,7 +673,22 @@ export default async function handler(req, res) {
           );
         }
 
-        await batch.commit();
+
+          return { kind: "imported", movedDeleted };
+        });
+        const movedDeleted = outcome.movedDeleted;
+        if (outcome.kind === "conflict") {
+          totals.skippedConflict += 1;
+          totals.sources[sourceConfig.key].skippedConflict += 1;
+          continue;
+        }
+        if (outcome.kind === "ignored") {
+          totals.skippedIgnored += 1;
+          totals.sources[sourceConfig.key].skippedIgnored += 1;
+          totals.movedNightsDeleted += movedDeleted;
+          totals.sources[sourceConfig.key].movedNightsDeleted += movedDeleted;
+          continue;
+        }
         totals.imported += 1;
         totals.sources[sourceConfig.key].imported += 1;
         totals.movedNightsDeleted += movedDeleted;
