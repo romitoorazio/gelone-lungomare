@@ -1,5 +1,6 @@
 import { createDailyBackup, inspectDailyBackup } from "./_pmsBackup.js";
 import syncCalendarsHandler from "./sync-calendars.js";
+import { syncUnitIds, syncUnitBatch } from "./_syncSafety.mjs";
 import { FieldValue, getFirebaseAdminDb, getFirebaseAdminAuth } from "./_firebaseAdmin.js";
 
 const BROTHER_ARRIVAL_EMAIL = "romitofrancesco1@gmail.com";
@@ -129,7 +130,7 @@ async function sendSyncFailureEmail(req, entry) {
     const text =
       "ATTENZIONE: la sincronizzazione automatica calendari non è stata completata.\n\n" +
       "Struttura: Gelone Lungomare\n" +
-      "Unità: lunarossa1\n" +
+      "Unità: " + (payload?.unitId || "tutte") + "\n" +
       "Stato HTTP sync: " + statusCode + "\n" +
       "Messaggio: " + message + "\n" +
       "Avviata: " + (entry?.startedAt || "") + "\n" +
@@ -497,7 +498,7 @@ export default async function handler(req, res) {
 
     try {
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
     } catch (error) {
       console.warn("Errore salvataggio/invio alert sync:", error);
     }
@@ -506,22 +507,32 @@ export default async function handler(req, res) {
   }
 
   try {
-    const memoryRes = createMemoryResponse();
-    const syncResponse = await syncCalendarsHandler(
-      {
-        method: "POST",
-        headers: {
-          "x-sync-secret": syncSecret,
-          "content-type": "application/json",
-        },
-        body: { unitId: "lunarossa1" },
-      },
-      memoryRes
-    );
-
+    const adminDb = getFirebaseAdminDb();
+    const registry = await adminDb.collection("settings").doc("units").get();
+    const ids = syncUnitIds(registry.exists ? registry.data()?.items : []);
+    const results = await syncUnitBatch(ids, async unitId => {
+      const memoryRes = createMemoryResponse();
+      const syncResponse = await syncCalendarsHandler({
+        method:"POST", headers:{"x-sync-secret":syncSecret,"content-type":"application/json"},
+        body:{unitId},
+      },memoryRes);
+      const payload = syncResponse?.payload || null;
+      const statusCode = Number(syncResponse?.statusCode || 500);
+      return {ok:statusCode>=200 && statusCode<300 && payload?.ok===true,statusCode,payload};
+    });
+    const totals = {};
+    for(const result of results) {
+      for(const [key,value] of Object.entries(result.payload?.totals || {})) {
+        if(typeof value==="number") totals[key]=(totals[key]||0)+value;
+      }
+    }
+    const failed = results.filter(result=>!result.ok);
     const finishedAt = new Date().toISOString();
-    const payload = syncResponse?.payload || null;
-    const statusCode = Number(syncResponse?.statusCode || 500);
+    const statusCode = failed.length ? 502 : 200;
+    const payload = {ok:!failed.length,unitId:"all_units",unitName:"Tutti gli alloggi",totals,
+      units:results.map(r=>({unitId:r.unitId,ok:r.ok,statusCode:r.statusCode,totals:r.payload?.totals || {}})),
+      message:failed.length ? "Sincronizzazione incompleta per: " + failed.map(r=>r.unitId).join(", ") :
+        "Sincronizzazione completata per " + ids.length + " alloggi."};
 
     if (statusCode < 200 || statusCode >= 300 || !payload?.ok) {
       const failureEntry = {
@@ -530,11 +541,11 @@ export default async function handler(req, res) {
         finishedAt,
         syncStatusCode: statusCode,
         payload,
-        message: payload?.message || "Sincronizzazione automatica non completata.",
+        message: payload.message,
       };
 
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
 
       return json(res, 500, {
         ok: false,
@@ -553,7 +564,7 @@ export default async function handler(req, res) {
       finishedAt,
       syncStatusCode: statusCode,
       payload,
-      message: "Sincronizzazione automatica completata.",
+      message: payload.message,
     });
 
     let arrivalReminderResult = null;
@@ -594,7 +605,7 @@ export default async function handler(req, res) {
 
     try {
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
     } catch (logError) {
       console.warn("Errore salvataggio/invio alert sync:", logError);
     }

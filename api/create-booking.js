@@ -595,8 +595,8 @@ export default async function handler(req, res) {
     });
 
     const savedBooking = { ...bookingData, bookingId: bookingRef.id };
-    const emailResult = await sendNotificationEmail(savedBooking, unit);
-    const guestEmailResult = await sendGuestRequestEmail(savedBooking, unit);
+    const emailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
+    const guestEmailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
 
     return res.status(201).json({
       ok: true,

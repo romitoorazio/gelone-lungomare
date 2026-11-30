@@ -619,6 +619,7 @@ export default function Admin() {
   const [backupLoading, setBackupLoading] = useState(false);
   const [dailyBackup, setDailyBackup] = useState(null);
   const [syncResult, setSyncResult] = useState(null);
+  const [syncSettingsLoadedUnit,setSyncSettingsLoadedUnit] = useState("");
   const [syncLogs, setSyncLogs] = useState([]);
   const [siteVisits, setSiteVisits] = useState([]);
   const [cleanupLoading, setCleanupLoading] = useState(false);
@@ -847,6 +848,8 @@ export default function Admin() {
     const publicSettingsDocId = selectedUnitId === UNIT_ID ? "pms" : `pms_${selectedUnitId}`;
     const privateSettingsDocId = selectedUnitId === UNIT_ID ? "pms" : selectedUnitId;
 
+    setSyncSettingsLoadedUnit("");
+    setSyncResult(null);
     setSettings(defaultSettings);
 
     const unsubscribeSettings = onSnapshot(doc(db, "settings", publicSettingsDocId), (snap) => {
@@ -862,10 +865,15 @@ export default function Admin() {
     const unsubscribePrivateSettings = onSnapshot(
       doc(db, "privateSettings", privateSettingsDocId),
       (snap) => {
+        setSyncSettingsLoadedUnit(selectedUnitId);
         if (snap.exists()) {
           setSettings((currentSettings) => ({
             ...defaultSettings,
             ...currentSettings,
+            bookingIcalAuthorized: snap.data().bookingIcalAuthorized,
+            bookingIcalAutomatic: snap.data().bookingIcalAutomatic,
+            airbnbIcalAuthorized: snap.data().airbnbIcalAuthorized,
+            airbnbIcalAutomatic: snap.data().airbnbIcalAutomatic,
             bookingIcalUrl: snap.data().bookingIcalUrl || "",
             airbnbIcalUrl: snap.data().airbnbIcalUrl || "",
             welcomateUrl:
@@ -3029,6 +3037,10 @@ export default function Admin() {
   }
 
   async function saveSettings(options = {}) {
+    if (syncSettingsLoadedUnit !== selectedUnitId || !units.some(unit => unit.id === selectedUnitId)) {
+      setError("Seleziona un alloggio specifico e attendi il caricamento delle impostazioni.");
+      return false;
+    }
     if (!options.silent) {
       clearMessages();
     }
@@ -3060,6 +3072,10 @@ wifiName: settings.wifiName || "",
       batch.set(doc(db, "privateSettings", privateSettingsDocId), {
         bookingIcalUrl: settings.bookingIcalUrl || "",
         airbnbIcalUrl: settings.airbnbIcalUrl || "",
+        bookingIcalAuthorized: settings.bookingIcalAuthorized ?? (selectedUnitId === UNIT_ID),
+        bookingIcalAutomatic: (settings.bookingIcalAuthorized ?? (selectedUnitId === UNIT_ID)) && (settings.bookingIcalAutomatic ?? (selectedUnitId === UNIT_ID)),
+        airbnbIcalAuthorized: settings.airbnbIcalAuthorized === true,
+        airbnbIcalAutomatic: settings.airbnbIcalAuthorized === true && settings.airbnbIcalAutomatic === true,
         welcomateUrl: settings.welcomateUrl || "",
         notificationEmail: settings.notificationEmail || "info@gelone.it",
         unitId: selectedUnitId,
@@ -3125,6 +3141,7 @@ wifiName: settings.wifiName || "",
   }
 
   async function syncCalendars() {
+    if (!window.confirm("Sincronizzare ora soltanto i portali autorizzati per l'alloggio selezionato?")) return;
     clearMessages();
     setSyncLoading(true);
 
@@ -3149,6 +3166,7 @@ wifiName: settings.wifiName || "",
       const data = await response.json().catch(() => null);
 
       if (!response.ok || !data?.ok) {
+        if (data?.totals) setSyncResult(data);
         setError(
           data?.message || "Errore durante la sincronizzazione dei calendari esterni."
         );
@@ -3528,22 +3546,8 @@ wifiName: settings.wifiName || "",
 
       });
 
-      const emailResult = await sendGuestBookingEmail(
-        "/api/send-confirmation-email",
-        booking
-      );
-
-      await addActivityLog("confirmed_booking", booking, {
-        guestEmailNotification: emailResult,
-      });
-
-      setMessage(
-        getEmailResultMessage(
-          emailResult,
-          "Prenotazione confermata ed email inviata all'ospite.",
-          "Prenotazione confermata, ma email ospite non inviata"
-        )
-      );
+      await addActivityLog("confirmed_booking", booking, {guestEmailNotification:{sent:false,reason:"Invio manuale richiesto"}});
+      setMessage("Prenotazione confermata. Nessuna email inviata: usa il pulsante email nei dettagli se lo desideri.");
     } catch (err) {
       console.error(err);
       setError("Conferma non completata: " + describeBookingError(err));
@@ -3720,11 +3724,7 @@ wifiName: settings.wifiName || "",
         updatedAt: serverTimestamp(),
       });
 
-      const emailResult = await sendGuestBookingEmail(
-        "/api/send-cancellation-email",
-        booking,
-        { reason: cleanReason }
-      );
+      const emailResult = {sent:false,reason:"Invio manuale richiesto"};
 
       await addActivityLog("cancelled_booking", booking, {
         reason: cleanReason,
@@ -3738,13 +3738,7 @@ wifiName: settings.wifiName || "",
         guestEmailNotification: emailResult,
       });
 
-      setMessage(
-        getEmailResultMessage(
-          emailResult,
-          "Prenotazione annullata, notti liberate ed email inviata all'ospite.",
-          "Prenotazione annullata e notti liberate, ma email ospite non inviata"
-        )
-      );
+      setMessage("Prenotazione annullata e notti liberate. Nessuna email inviata automaticamente.");
     } catch (err) {
       console.error(err);
       setError("Annullamento non riuscito: " + describeBookingError(err));
@@ -9362,11 +9356,48 @@ wifiName: settings.wifiName || "",
 
             <div className="rounded-[2rem] border border-[#e4d8c2] bg-white p-6 shadow-sm lg:col-span-2">
               <h2 className="font-serif text-3xl">Sincronizzazione calendari</h2>
+              <div className="mt-4 rounded-2xl border border-[#d7c49f] bg-[#faf6ee] p-4">
+                <h3 className="font-bold text-lg">Stato di tutti gli alloggi · Booking e Airbnb</h3>
+                <p className="mt-1 text-sm">Ultimo tentativo registrato per alloggio e portale. Assenze dal feed non liberano automaticamente le date. Il cron mantiene la frequenza giornaliera.</p>
+                <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {units.map(unit => {
+                    const log = syncLogs.find(l => l.action === "unit_calendar_sync_result" && l.unitId === unit.id);
+                    return <div key={unit.id} className="rounded-xl border bg-white p-3">
+                      <p className="font-bold">{unit.name}</p>
+                      <p className="text-xs">{log ? formatDateTime(log.createdAt) + " · " + (log.mode === "manual" ? "Manuale" : "Automatica") : "Nessun esito registrato"}</p>
+                      {[["booking_ical","Booking"],["airbnb_ical","Airbnb"]].map(([key,label]) => {
+                        const result = log?.totals?.sources?.[key];
+                        const status = !result ? "Da verificare" : result.state === "not_authorized" ? "Manuale · non autorizzato" : result.state === "manual_only" ? "Autorizzato · solo manuale" : result.state === "not_configured" ? "Link mancante" : result.state === "error" ? "Errore" : result.state === "warning" ? "Da controllare" : result.state === "ok" ? "Letto" : "Da verificare";
+                        return <div key={key} className="mt-2 border-t pt-2 text-sm"><strong>{label}: {status}</strong>
+                          {result && result.urlPresent && <p>{result.imported || 0} importate/aggiornate · {result.skippedConflict || 0} conflitti · {result.markedForReview || 0} assenze da verificare</p>}
+                          {result?.error && <p className="text-red-700">{result.error}</p>}
+                          {result?.warning && <p className="text-amber-800">{result.warning}</p>}
+                        </div>;
+                      })}
+                    </div>;
+                  })}
+                </div>
+              </div>
               <p className="mt-2 leading-7 text-[#555]">
-                Inserisci i link iCal di Booking e Airbnb. Il calendario del sito
-                Gelone esporta automaticamente le date occupate verso i portali.
+                Solo i portali autorizzati per l'alloggio possono leggere o importare il calendario. L'importazione automatica è separata dall'autorizzazione. Le email si inviano soltanto con i pulsanti dedicati.
               </p>
 
+              <div className="mt-4 rounded-2xl border border-[#d7c49f] bg-white p-4">
+                <h3 className="font-bold">Autorizzazioni · {selectedUnit.name}</h3>
+                <p className="text-sm mt-1">Gelone/Lunarossa 1 conserva il collegamento Booking preesistente. Gli altri portali e alloggi sono manuali per impostazione iniziale. Salva link per applicare le autorizzazioni.</p>
+                {["booking","airbnb"].map(channel => {
+                  const allowed = settings[channel+"IcalAuthorized"] ?? (selectedUnitId === UNIT_ID && channel === "booking");
+                  const auto = allowed && (settings[channel+"IcalAutomatic"] ?? (selectedUnitId === UNIT_ID && channel === "booking"));
+                  return <div key={channel} className="mt-3 border-t pt-3 space-y-2">
+                    <label className="flex items-center gap-2"><input type="checkbox" disabled={syncSettingsLoadedUnit !== selectedUnitId} checked={allowed} onChange={event => {
+                      const checked=event.target.checked;
+                      setSettings(current=>({...current,[channel+"IcalAuthorized"]:checked,...(!checked?{[channel+"IcalAutomatic"]:false}:{})}));
+                    }} /> Autorizza collegamento {channel === "booking" ? "Booking" : "Airbnb"}</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" disabled={!allowed || syncSettingsLoadedUnit !== selectedUnitId} checked={auto} onChange={event=>setSettings(current=>({...current,[channel+"IcalAutomatic"]:event.target.checked}))} /> Consenti importazione automatica giornaliera</label>
+                  </div>;
+                })}
+                <p className="mt-3 text-xs">Disattivare un feed già collegato a un portale richiede verifica sul portale: le date precedentemente importate potrebbero rimanere memorizzate.</p>
+              </div>
               <div className="mt-6 grid gap-4 lg:grid-cols-2">
                 <FormField label="iCal Booking">
                   <input
@@ -9571,8 +9602,8 @@ wifiName: settings.wifiName || "",
                         }
                       />
                       <DetailRow
-                        label="Eventi rimossi dai portali"
-                        value={String(totals.cancelledStale ?? 0)}
+                        label="Eventi assenti da verificare (date mantenute)"
+                        value={String(totals.markedForReview ?? 0)}
                       />
                       <DetailRow
                         label="Notti spostate liberate"
@@ -9584,9 +9615,9 @@ wifiName: settings.wifiName || "",
                       />
                     </div>
 
-                    <div className="mt-4 rounded-2xl border border-green-200 bg-green-50 p-4 text-sm leading-6 text-green-900">
-                      Sincronizzazione completata correttamente. I conflitti protetti non sono errori:
-                      indicano date già occupate che il sistema non ha sovrascritto. Gli eventi ignorati sono prenotazioni iCal annullate manualmente dall'admin.
+                    <div className={"mt-4 rounded-2xl border p-4 text-sm leading-6 " + (syncResult.ok ? "border-green-200 bg-green-50 text-green-900" : "border-red-200 bg-red-50 text-red-900")}>
+                      {syncResult.ok ? "Sincronizzazione conclusa: controlla eventuali conflitti e assenze." : "Sincronizzazione parziale o fallita: controlla i risultati per portale."}
+                      Le date già occupate non vengono sovrascritte e le assenze non vengono cancellate automaticamente.
                     </div>
                   </div>
                 );

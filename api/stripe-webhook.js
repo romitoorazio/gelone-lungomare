@@ -628,7 +628,7 @@ export default async function handler(req, res) {
       result = await markBookingPaid(adminDb, session, event);
 
       if (result?.updated) {
-        const paymentEmailResult = await sendPaymentReceivedEmail(result, session);
+        const paymentEmailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
         result = {
           ...result,
           paymentEmailNotification: paymentEmailResult,

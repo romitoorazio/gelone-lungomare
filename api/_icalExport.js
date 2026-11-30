@@ -1,4 +1,5 @@
 import { getFirebaseAdminDb } from "./_firebaseAdmin.js";
+import { channelAuthorized, readUnitSyncSettings } from "./_syncSafety.mjs";
 import { DEFAULT_UNIT_ID, bookingUnitId, getUnitConfig, sanitizeUnitId } from "./_units.js";
 
 function isValidDate(value) {
@@ -231,6 +232,14 @@ export async function sendIcal(req, res, requestedUnitId = DEFAULT_UNIT_ID, expl
       return res.status(404).send("Unità non trovata.");
     }
 
+    const settings = await readUnitSyncSettings(adminDb,unit.id,DEFAULT_UNIT_ID);
+    const allowed = target ? channelAuthorized(settings,unit.id,target,DEFAULT_UNIT_ID) :
+      channelAuthorized(settings,unit.id,"booking",DEFAULT_UNIT_ID) || channelAuthorized(settings,unit.id,"airbnb",DEFAULT_UNIT_ID);
+    if (!allowed) {
+      res.setHeader("Content-Type","text/plain; charset=utf-8");
+      res.setHeader("Cache-Control","no-store");
+      return res.status(403).send("Calendario non autorizzato dal gestore.");
+    }
     const unitName = unit.publicName || unit.name;
     const nightsByDate = new Map();
 
