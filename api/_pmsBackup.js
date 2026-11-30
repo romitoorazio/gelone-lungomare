@@ -63,14 +63,39 @@ export function verifyBackup(bytes) {
   return payload;
 }
 
-export async function createDailyBackup(db, { now = new Date(), bucketName = process.env.PMS_BACKUP_BUCKET } = {}) {
-  if (!bucketName) return { ok: false, skipped: true, reason: "PMS_BACKUP_BUCKET not configured" };
+export async function getPrivateBackupBucket(bucketName = process.env.PMS_BACKUP_BUCKET) {
+  if (!bucketName) return null;
   const bucket = getStorage().bucket(bucketName);
   const [metadata] = await bucket.getMetadata();
   if (metadata.iamConfiguration?.publicAccessPrevention !== "enforced" ||
       metadata.iamConfiguration?.uniformBucketLevelAccess?.enabled !== true) {
-    throw new Error("Backup bucket must enforce public access prevention and uniform bucket-level access.");
+    throw new Error("Backup bucket security configuration is not valid");
   }
+  return bucket;
+}
+
+export async function inspectDailyBackup(db, { now = new Date(), bucketName = process.env.PMS_BACKUP_BUCKET } = {}) {
+  const bucket = await getPrivateBackupBucket(bucketName);
+  if (!bucket) return { ok: false, state: "not_configured" };
+  const day = now.toISOString().slice(0, 10);
+  const file = bucket.file("gelone-pms/daily/" + day + ".json.gz");
+  const [exists] = await file.exists();
+  if (!exists) return { ok: false, state: "missing", day };
+  const [bytes] = await file.download();
+  const [fileMetadata] = await file.getMetadata();
+  if (fileMetadata.metadata?.sha256 !== hash(bytes)) throw new Error("Stored backup digest mismatch");
+  const snapshot = verifyBackup(bytes);
+  // Decode every value before reporting verified; no production writes.
+  for (const collection of snapshot.collections) {
+    for (const doc of collection.docs) decodeValue(doc.data, db);
+  }
+  return { ok: true, state: "verified", day, createdAt: snapshot.createdAt, verified: true,
+    collections: snapshot.collections.length, documents: snapshot.collections.reduce((sum, c) => sum + c.count, 0) };
+}
+
+export async function createDailyBackup(db, { now = new Date(), bucketName = process.env.PMS_BACKUP_BUCKET } = {}) {
+  const bucket = await getPrivateBackupBucket(bucketName);
+  if (!bucket) return { ok: false, skipped: true, reason: "PMS_BACKUP_BUCKET not configured" };
   const day = now.toISOString().slice(0, 10);
   const file = bucket.file("gelone-pms/daily/" + day + ".json.gz");
   const [exists] = await file.exists();
@@ -92,10 +117,5 @@ export async function createDailyBackup(db, { now = new Date(), bucketName = pro
       if (Number(error?.code) !== 412) throw error;
     }
   }
-  const [bytes] = await file.download();
-  const [fileMetadata] = await file.getMetadata();
-  if (fileMetadata.metadata?.sha256 !== hash(bytes)) throw new Error("Stored backup digest mismatch");
-  const verified = verifyBackup(bytes);
-  return { ok: true, day, collections: verified.collections.length,
-    documents: verified.collections.reduce((sum, c) => sum + c.count, 0), verified: true };
+  return inspectDailyBackup(db, { now, bucketName });
 }
