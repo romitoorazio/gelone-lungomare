@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { legacySettingsAllowed, validateCalendarEnvelope } from "./_syncSafety.mjs";
+import { channelAuthorized, channelAutomatic, readUnitSyncSettings, validateCalendarEnvelope } from "./_syncSafety.mjs";
 import {
   FieldValue,
   getFirebaseAdminAuth,
@@ -372,12 +372,7 @@ async function fetchIcs(url) {
 }
 
 async function readPrivateSettings(adminDb, unitId) {
-  if (legacySettingsAllowed(unitId, DEFAULT_UNIT_ID)) {
-    const primary = await adminDb.collection("privateSettings").doc("pms").get();
-    if (primary.exists) return primary.data();
-  }
-  const unitSpecific = await adminDb.collection("privateSettings").doc(unitId).get();
-  return unitSpecific.exists ? unitSpecific.data() : {};
+  return readUnitSyncSettings(adminDb,unitId,DEFAULT_UNIT_ID);
 }
 
 async function deleteMovedNightsForBooking(adminDb, unitId, bookingId, previousCheckIn, previousCheckOut, currentNights, batch) {
@@ -531,6 +526,9 @@ export default async function handler(req, res) {
 
     for (const sourceConfig of SOURCE_CONFIGS) {
       const url = cleanText(settings[sourceConfig.settingsField]);
+      const channel = sourceConfig.key === "booking_ical" ? "booking" : "airbnb";
+      const authorized = channelAuthorized(settings,unit.id,channel,DEFAULT_UNIT_ID);
+      const automatic = channelAutomatic(settings,unit.id,channel,DEFAULT_UNIT_ID);
       totals.sources[sourceConfig.key] = {
         imported: 0,
         skippedConflict: 0,
@@ -541,12 +539,14 @@ export default async function handler(req, res) {
         skippedIgnored: 0,
         skippedEcho: 0,
         urlPresent: Boolean(url),
-        state: url ? "running" : "not_configured",
+        authorized, automatic,
+        state: !authorized ? "not_authorized" : !url ? "not_configured" : callMode === "automatic" && !automatic ? "manual_only" : "running",
         previousActiveCount: 0,
         staleCount: 0,
         staleRatio: 0,
       };
 
+      if (!authorized || (callMode === "automatic" && !automatic)) continue;
       if (!url) {
         totals.skippedNoUrl += 1;
         continue;
