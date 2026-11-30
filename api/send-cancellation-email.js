@@ -1,3 +1,5 @@
+import { getFirebaseAdminDb } from "./_firebaseAdmin.js";
+import { permittedEmail } from "./_emailPolicy.mjs";
 import {
   getBody,
   json,
@@ -20,11 +22,14 @@ export default async function handler(req, res) {
     const adminUser = await requireAdmin(req);
     const body = getBody(req);
 
-    const emailNotification = await sendBookingCancellationEmail({
+    const send = () => sendBookingCancellationEmail({
       bookingId: body.bookingId,
       reason: body.reason,
       adminEmail: adminUser.email,
     });
+    const emailNotification = body.automatic === true
+      ? await permittedEmail(getFirebaseAdminDb(),"guestCancellation",send)
+      : await send();
 
     return json(res, 200, {
       ok: true,
