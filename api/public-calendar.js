@@ -238,7 +238,7 @@ function publicStatusFromRaw(rawStatus, source) {
     return null;
   }
 
-  if (status === "blocked" || sourceValue === "manual" || sourceValue === "manual_block") {
+  if (status === "blocked" || (!status && ["manual", "manual_block"].includes(sourceValue))) {
     return "blocked";
   }
 
