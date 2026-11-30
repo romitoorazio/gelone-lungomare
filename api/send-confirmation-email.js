@@ -1,3 +1,4 @@
+import { permittedEmail } from "./_emailPolicy.mjs";
 import { getFirebaseAdminDb } from "./_firebaseAdmin.js";
 import {
   getBody,
@@ -132,18 +133,19 @@ export default async function handler(req, res) {
     const body = getBody(req);
     const bookingId = String(body.bookingId || "").trim();
 
-    const emailNotification = await sendBookingConfirmationEmail({
-      bookingId,
-      adminEmail: adminUser.email,
-    });
-
-    let internalEmailNotification = null;
-    if (body.notifyInternal === true) {
-      const adminDb = getFirebaseAdminDb();
-      const snapshot = await adminDb.collection("bookings").doc(bookingId).get();
-      internalEmailNotification = snapshot.exists
-        ? await sendInternalBookingEmail({ id: snapshot.id, ...snapshot.data() })
-        : { sent: false, reason: "Prenotazione non trovata per la notifica interna." };
+    const adminDb = getFirebaseAdminDb();
+    if (!bookingId) return json(res,400,{ok:false,message:"Prenotazione mancante."});
+    const snapshot = await adminDb.collection("bookings").doc(bookingId).get();
+    if (!snapshot.exists) return json(res,404,{ok:false,message:"Prenotazione non trovata."});
+    const booking={id:snapshot.id,...snapshot.data()};
+    const confirmed=["confirmed_direct","confirmed","imported_ical","booking","airbnb"].includes(booking.status);
+    const sendGuest=()=>sendBookingConfirmationEmail({bookingId,adminEmail:adminUser.email});
+    const emailNotification = !confirmed || body.staffOnly === true
+      ? {sent:false,reason:"Conferma ospite non richiesta o prenotazione non confermata."}
+      : body.manualResend === true ? await sendGuest() : await permittedEmail(adminDb,"guestConfirmation",sendGuest);
+    let internalEmailNotification=null;
+    if(body.notifyInternal === true && !["blocked","cancelled","deleted"].includes(booking.status)){
+      internalEmailNotification=await permittedEmail(adminDb,"staffNewBooking",()=>sendInternalBookingEmail(booking));
     }
 
     return json(res, 200, {

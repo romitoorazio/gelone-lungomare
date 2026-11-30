@@ -51,20 +51,23 @@ test("private settings lookup cannot fall back to another apartment",async()=>{
  assert.deepEqual(reads,["colombo2"]);
  assert.equal((await readUnitSyncSettings(db,"lunarossa1")).bookingIcalUrl,"private");
 });
-test("automatic communications are removed and final build guard prevents generated emails",()=>{
+test("automatic emails respect explicit policy and scheduled summary guard",()=>{
  const read=p=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
- assert.doesNotMatch(read("api/create-booking.js"),/await sendNotificationEmail\(savedBooking|await sendGuestRequestEmail\(savedBooking/);
- assert.doesNotMatch(read("api/stripe-webhook.js"),/await sendPaymentReceivedEmail\(result, session\)/);
+ assert.match(read("api/create-booking.js"),/permittedEmail\(adminDb,"staffNewBooking"/);
+ assert.match(read("api/create-booking.js"),/permittedEmail\(adminDb,"guestRequest"/);
+ assert.match(read("api/stripe-webhook.js"),/permittedEmail\(adminDb,"guestPayment"/);
+ assert.match(read("api/send-confirmation-email.js"),/permittedEmail\(adminDb,"guestConfirmation"/);
+ assert.match(read("api/send-cancellation-email.js"),/permittedEmail\(getFirebaseAdminDb\(\),"guestCancellation"/);
  assert.doesNotMatch(read("api/cron-sync-calendars.js"),/await sendSyncFailureEmail\(req, failureEntry\)/);
  assert.doesNotMatch(read("scripts/unify-booking-emails.mjs"),/notifyInternal: true/);
- assert.match(read("scripts/enforce-manual-communications.mjs"),/authorizedByAdmin && String/);
+ assert.match(read("scripts/enforce-manual-communications.mjs"),/authorizedByCron && .*staffDailySummary/);
  assert.match(read("package.json"),/enforce-manual-communications.mjs && vite build/);
  const cron=read("api/cron-sync-calendars.js");
- if(cron.includes('const shouldSend =')) {
-  assert.match(cron,/const shouldSend = authorizedByAdmin &&/);
-  assert.doesNotMatch(cron,/await runScheduledArrivalReminders\(\{ source: "automatic_after_calendar_sync"/);
+ if(cron.includes('const shouldSend =')){
+   assert.match(cron,/authorizedByAdmin \|\| \(authorizedByCron && .*staffDailySummary/);
+   assert.doesNotMatch(cron,/await runScheduledArrivalReminders\(\{ source: "automatic_after_calendar_sync"/);
  }
- assert.equal(JSON.parse(read("vercel.json")).crons.some(x=>x.path.includes("arrival-reminders")),false);
+ assert.equal(JSON.parse(read("vercel.json")).crons.filter(x=>x.path.includes("arrival-reminders")).length,1);
 });
 test("iCal exports use authorization and unauthorized channels are never served empty calendars",()=>{
  const exp=fs.readFileSync(new URL("../api/_icalExport.js",import.meta.url),"utf8");

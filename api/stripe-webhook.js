@@ -1,3 +1,4 @@
+import { permittedEmail } from "./_emailPolicy.mjs";
 import Stripe from "stripe";
 import { getFirebaseAdminDb, FieldValue } from "./_firebaseAdmin.js";
 
@@ -628,7 +629,7 @@ export default async function handler(req, res) {
       result = await markBookingPaid(adminDb, session, event);
 
       if (result?.updated) {
-        const paymentEmailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
+        const paymentEmailResult = await permittedEmail(adminDb,"guestPayment",()=>sendPaymentReceivedEmail(result,session));
         result = {
           ...result,
           paymentEmailNotification: paymentEmailResult,
