@@ -612,6 +612,8 @@ export default function Admin() {
   const [error, setError] = useState("");
   const [settingsSavedAt, setSettingsSavedAt] = useState("");
   const [syncLoading, setSyncLoading] = useState(false);
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [dailyBackup, setDailyBackup] = useState(null);
   const [syncResult, setSyncResult] = useState(null);
   const [syncLogs, setSyncLogs] = useState([]);
   const [siteVisits, setSiteVisits] = useState([]);
@@ -3016,6 +3018,29 @@ wifiName: settings.wifiName || "",
 
       return false;
     }
+  }
+
+  async function checkDailyBackup(run = false) {
+    if (backupLoading || !user) return;
+    if (run && !window.confirm("Verificare il backup di oggi e crearlo se non esiste? Nessuna prenotazione sarà modificata.")) return;
+    setBackupLoading(true);
+    setDailyBackup(null);
+    clearMessages();
+    try {
+      const token = await getIdToken(user, true);
+      const response = await fetch("/api/cron-sync-calendars?mode=" + (run ? "backup-run" : "backup-status"), {
+        method: run ? "POST" : "GET",
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
+      });
+      const result = await response.json();
+      setDailyBackup(result);
+      if (!response.ok) setError("Verifica backup non completata: " + (result.state || "errore tecnico"));
+      else if (result.verified === true) setMessage("Backup verificato: " + result.documents + " documenti, " + result.collections + " collezioni.");
+    } catch (error) {
+      setDailyBackup({ ok: false, state: "verification_failed" });
+      setError("Impossibile verificare il backup. Riprova.");
+    } finally { setBackupLoading(false); }
   }
 
   async function syncCalendars() {
@@ -6250,6 +6275,27 @@ wifiName: settings.wifiName || "",
                 Backup dati
               </p>
               <h2 className="mt-2 font-serif text-3xl">Export e sicurezza dati</h2>
+              <div className="mt-5 rounded-2xl border border-[#d7c49f] bg-[#faf6ee] p-5">
+                <h3 className="text-xl font-bold">Backup automatico privato</h3>
+                <p className="mt-2 text-sm leading-6">Verifica il file giornaliero direttamente nell'archivio privato. Il controllo verifica checksum e decodifica di tutti i documenti; non è un ripristino sul database.</p>
+                <div className="mt-4 flex flex-wrap gap-3">
+                  <SmallButton disabled={backupLoading} onClick={() => checkDailyBackup(false)} className="bg-[#0a1d35] text-white">Verifica backup di oggi</SmallButton>
+                  <SmallButton disabled={backupLoading} onClick={() => checkDailyBackup(true)} className="bg-green-700 text-white">Crea backup se mancante</SmallButton>
+                </div>
+                <div className="mt-4 text-sm" role="status" aria-live="polite">
+                  {backupLoading ? "Verifica in corso..." : !dailyBackup ? "Stato non ancora verificato." :
+                    dailyBackup.verified === true ? (
+                      <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-green-900">
+                        <p className="font-bold">Backup verificato</p>
+                        <p>Data UTC: {dailyBackup.day} · {dailyBackup.collections} collezioni · {dailyBackup.documents} documenti</p>
+                        <p>Creato: {formatDateTime(dailyBackup.createdAt)}</p>
+                      </div>
+                    ) : dailyBackup.state === "missing" ? "Nessun backup trovato per oggi." :
+                      dailyBackup.state === "not_configured" ? "Archivio non configurato." :
+                      dailyBackup.state === "forbidden" ? "Accesso riservato ad amministratori con email verificata." :
+                      "Verifica non riuscita: controlla autorizzazioni e configurazione."}
+                </div>
+              </div>
               <p className="mt-3 max-w-3xl leading-7 text-[#555]">
                 Scarica copie CSV delle prenotazioni e del registro attività.
                 Questi export sono utili per controllo interno, commercialista,
