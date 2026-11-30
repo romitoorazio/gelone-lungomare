@@ -1544,7 +1544,7 @@ export default function Admin() {
 
   const reconciledEconomy = useMemo(() => {
     const today = getToday();
-    const rows = allBookings.filter(b => selectedUnitId === "all" || !units.some(u => u.id === selectedUnitId) || (b.unitId || UNIT_ID) === selectedUnitId)
+    const rows = allBookings.filter(b => selectedUnitId === "__all_units__" || (b.unitId || UNIT_ID) === selectedUnitId)
       .filter(b => !["blocked","available","deleted"].includes(String(b.status || "").toLowerCase()))
       .filter(b => {
         const date = String(b.checkIn || "");
@@ -2131,8 +2131,8 @@ export default function Admin() {
       "Stato",
       "Pagamento",
       "Totale",
-      "Incassato",
-      "Da ricevere",
+      "Incassato stimato da stato",
+      "Da ricevere stimato da stato",
       "Da incassare urgente",
       "Pagamento manuale da",
       "Pagamento manuale aggiornato il",
