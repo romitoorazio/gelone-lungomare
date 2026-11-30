@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { EMAIL_POLICY_DEFAULTS, EMAIL_POLICY_DOC, normalizeEmailPolicy } from "../api/_emailPolicy.mjs";
 import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
 import { canConfirmManualBlock, confirmManualBlock } from "./confirm-manual-block.mjs";
 import { planningRange, planningCell, nextCalendarDay } from "./pms-planning.mjs";
@@ -619,6 +620,9 @@ export default function Admin() {
   const [backupLoading, setBackupLoading] = useState(false);
   const [dailyBackup, setDailyBackup] = useState(null);
   const [syncResult, setSyncResult] = useState(null);
+  const [emailPolicy,setEmailPolicy] = useState(EMAIL_POLICY_DEFAULTS);
+  const [emailPolicyReady,setEmailPolicyReady] = useState(false);
+  const [emailPolicySaving,setEmailPolicySaving] = useState(false);
   const [syncSettingsLoadedUnit,setSyncSettingsLoadedUnit] = useState("");
   const [syncLogs, setSyncLogs] = useState([]);
   const [siteVisits, setSiteVisits] = useState([]);
@@ -3036,6 +3040,31 @@ export default function Admin() {
     }
   }
 
+  useEffect(()=>{
+    if(!isAdmin){setEmailPolicyReady(false);return;}
+    return onSnapshot(doc(db,"privateSettings",EMAIL_POLICY_DOC),{includeMetadataChanges:true},snap=>{
+      setEmailPolicy(normalizeEmailPolicy(snap.exists()?snap.data():{}));
+      setEmailPolicyReady(!snap.metadata.fromCache && !snap.metadata.hasPendingWrites);
+    },()=>setEmailPolicyReady(false));
+  },[isAdmin]);
+  async function saveEmailPolicy(){
+    if(!emailPolicyReady || emailPolicySaving || !window.confirm("Salvare le autorizzazioni email per tutti gli alloggi?"))return;
+    setEmailPolicySaving(true);
+    try{
+      await setDoc(doc(db,"privateSettings",EMAIL_POLICY_DOC),{...normalizeEmailPolicy(emailPolicy),updatedAt:serverTimestamp(),updatedBy:user?.email||""},{merge:true});
+      setMessage("Autorizzazioni email salvate. Nessuna email inviata.");
+    }catch{setError("Autorizzazioni email non salvate.");}
+    finally{setEmailPolicySaving(false);}
+  }
+  async function notifyBookingCreated(bookingId){
+    try{
+      const token=await getIdToken(user,true);
+      const response=await fetch("/api/send-confirmation-email",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({bookingId,notifyInternal:true})});
+      const data=await response.json();
+      return response.ok && data.ok ? data : {emailNotification:{sent:false,reason:"Invio non riuscito"},internalEmailNotification:{sent:false,reason:"Invio non riuscito"}};
+    }catch{return {emailNotification:{sent:false,reason:"Invio non riuscito"},internalEmailNotification:{sent:false,reason:"Invio non riuscito"}};}
+  }
+
   async function saveSettings(options = {}) {
     if (syncSettingsLoadedUnit !== selectedUnitId || !units.some(unit => unit.id === selectedUnitId)) {
       setError("Seleziona un alloggio specifico e attendi il caricamento delle impostazioni.");
@@ -3357,7 +3386,8 @@ wifiName: settings.wifiName || "",
         notes: "",
       });
 
-      setMessage("Prenotazione inserita e notti bloccate.");
+      const notifications = await notifyBookingCreated(bookingRef.id);
+      setMessage("Prenotazione inserita e notti bloccate. " + (notifications.internalEmailNotification?.sent ? "Avviso staff inviato. " : "Avviso staff non inviato. ") + (notifications.emailNotification?.sent ? "Conferma ospite inviata." : "Conferma ospite non inviata."));
       setActiveTab("calendar");
     } catch (err) {
       console.error(err);
@@ -3546,8 +3576,9 @@ wifiName: settings.wifiName || "",
 
       });
 
-      await addActivityLog("confirmed_booking", booking, {guestEmailNotification:{sent:false,reason:"Invio manuale richiesto"}});
-      setMessage("Prenotazione confermata. Nessuna email inviata: usa il pulsante email nei dettagli se lo desideri.");
+      const emailResult = await sendGuestBookingEmail("/api/send-confirmation-email",booking);
+      await addActivityLog("confirmed_booking",booking,{guestEmailNotification:emailResult});
+      setMessage(getEmailResultMessage(emailResult,"Prenotazione confermata ed email inviata.","Prenotazione confermata, email non inviata"));
     } catch (err) {
       console.error(err);
       setError("Conferma non completata: " + describeBookingError(err));
@@ -3724,7 +3755,7 @@ wifiName: settings.wifiName || "",
         updatedAt: serverTimestamp(),
       });
 
-      const emailResult = {sent:false,reason:"Invio manuale richiesto"};
+      const emailResult = await sendGuestBookingEmail("/api/send-cancellation-email",booking,{reason:cleanReason,automatic:true});
 
       await addActivityLog("cancelled_booking", booking, {
         reason: cleanReason,
@@ -3738,7 +3769,7 @@ wifiName: settings.wifiName || "",
         guestEmailNotification: emailResult,
       });
 
-      setMessage("Prenotazione annullata e notti liberate. Nessuna email inviata automaticamente.");
+      setMessage(getEmailResultMessage(emailResult,"Prenotazione annullata, notti liberate ed email inviata.","Prenotazione annullata e notti liberate, email non inviata"));
     } catch (err) {
       console.error(err);
       setError("Annullamento non riuscito: " + describeBookingError(err));
@@ -9355,6 +9386,20 @@ wifiName: settings.wifiName || "",
             </div>
 
             <div className="rounded-[2rem] border border-[#e4d8c2] bg-white p-6 shadow-sm lg:col-span-2">
+              <div className="mb-6 rounded-2xl border border-[#d7c49f] bg-white p-4">
+                <h2 className="font-serif text-2xl">Autorizzazioni email</h2>
+                <p className="mt-2 text-sm">Valide per tutti gli alloggi. Le modifiche diventano operative solo dopo il salvataggio. Gli invii manuali restano disponibili.</p>
+                {[
+                  ["staffNewBooking","Avviso nuova prenotazione a te e tuo fratello"],
+                  ["guestRequest","Ricezione richiesta dal sito al cliente"],
+                  ["guestConfirmation","Conferma al cliente dopo conferma della prenotazione"],
+                  ["guestPayment","Notifica pagamento Stripe ricevuto al cliente"],
+                  ["staffDailySummary","Promemoria arrivi e partenze allo staff"],
+                  ["guestCancellation","Email annullamento al cliente"]
+                ].map(([key,label])=><label key={key} className="mt-3 flex items-center gap-3"><input type="checkbox" checked={emailPolicy[key]===true} disabled={!emailPolicyReady||emailPolicySaving} onChange={event=>setEmailPolicy(prev=>({...prev,[key]:event.target.checked}))}/>{label}</label>)}
+                <p className="mt-3 text-xs">Istruzioni accesso, WhatsApp e WelcoMate restano manuali.</p>
+                <button type="button" disabled={!emailPolicyReady||emailPolicySaving} onClick={saveEmailPolicy} className="mt-4 rounded-full bg-[#0a1d35] px-5 py-3 font-bold text-white disabled:opacity-50">Salva autorizzazioni email</button>
+              </div>
               <h2 className="font-serif text-3xl">Sincronizzazione calendari</h2>
               <div className="mt-4 rounded-2xl border border-[#d7c49f] bg-[#faf6ee] p-4">
                 <h3 className="font-bold text-lg">Stato di tutti gli alloggi · Booking e Airbnb</h3>
