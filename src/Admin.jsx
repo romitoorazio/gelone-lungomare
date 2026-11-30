@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
+import { canConfirmManualBlock, confirmManualBlock } from "./confirm-manual-block.mjs";
 import { buildReconciliation, reconciliationFingerprint, calculateBookingEconomy, summarizeEconomy } from "./pms-economy.mjs";
 import {
   getIdToken,
@@ -3434,6 +3435,42 @@ wifiName: settings.wifiName || "",
       console.error(err);
       setError("Operazione non completata: " + describeBookingError(err));
     }
+  }
+
+  async function convertManualBlock(booking) {
+    if (!canConfirmManualBlock(booking) || bookingDetailSaving) return;
+    clearMessages();
+    if (!String(booking.guestName || "").trim() || String(booking.guestName).trim().toLowerCase() === "blocco manuale") {
+      setSelectedBookingId(booking.id);
+      setActiveTab("calendar");
+      setError("Inserisci il nome dell'ospite e premi Salva dettagli prima di confermare.");
+      return;
+    }
+    const count = window.prompt("Numero ospiti:", String(Number(booking.guests) > 0 ? booking.guests : 2));
+    if (count === null) return;
+    const guests = Number(count);
+    if (!Number.isSafeInteger(guests) || guests < 1 || guests > 100) {
+      setError("Numero ospiti non valido.");
+      return;
+    }
+    if (!window.confirm("Trasformare il blocco in prenotazione confermata? Le date restano occupate. Saranno utilizzati i dati ospite e il prezzo già salvati. Nessun pagamento o email verrà inviato automaticamente.")) return;
+    setBookingDetailSaving(true);
+    try {
+      const unitId = booking.unitId || UNIT_ID;
+      const nights = getNightDates(booking.checkIn, booking.checkOut);
+      const auditRef = doc(collection(db, "maintenanceLogs"));
+      await runTransaction(db, tx => confirmManualBlock({
+        tx, bookingRef: doc(db, "bookings", booking.id), nightRef: date => doc(db, "nights", unitId + "_" + date),
+        booking, unitId, nights, guests, auditRef, actor: user?.email || "", serverTimestamp,
+      }));
+      const text = "Blocco trasformato in prenotazione confermata. Le date sono rimaste occupate.";
+      setMessage(text);
+      setBookingDetailFeedback({bookingId: booking.id, kind: "success", text});
+    } catch (error) {
+      const text = "Conversione non completata: " + describeBookingError(error);
+      setError(text);
+      setBookingDetailFeedback({bookingId: booking.id, kind: "error", text});
+    } finally { setBookingDetailSaving(false); }
   }
 
   async function confirmBooking(booking) {
@@ -7599,6 +7636,9 @@ wifiName: settings.wifiName || "",
                                 Dettagli
                               </SmallButton>
 
+                              {canConfirmManualBlock(booking) && (
+                                <SmallButton onClick={() => convertManualBlock(booking)} disabled={bookingDetailSaving} className="bg-green-700 text-white">Conferma blocco</SmallButton>
+                              )}
                               {isPending && (
                                 <SmallButton
                                   onClick={() => confirmBooking(booking)}
@@ -8358,6 +8398,12 @@ wifiName: settings.wifiName || "",
                       </div>
                     )}
 
+                    {canConfirmManualBlock(selectedBooking) && (
+                      <div className="basis-full rounded-xl border border-[#d7c49f] bg-[#faf6ee] p-3">
+                        <p className="mb-2 text-sm">Salva prima nome, prezzo e altri dettagli dell'ospite. Poi conferma il blocco: nessuna notte sarà liberata.</p>
+                        <SmallButton disabled={bookingDetailSaving} onClick={() => convertManualBlock(selectedBooking)} className="bg-green-700 px-6 py-4 text-white">Trasforma in prenotazione confermata</SmallButton>
+                      </div>
+                    )}
                     {["pending_direct", "pending"].includes(selectedBooking.status) && (
                       <SmallButton
                         onClick={() => confirmBooking(selectedBooking)}
