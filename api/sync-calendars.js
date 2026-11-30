@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { legacySettingsAllowed, validateCalendarEnvelope } from "./_syncSafety.mjs";
 import {
   FieldValue,
   getFirebaseAdminAuth,
@@ -374,6 +375,7 @@ async function readPrivateSettings(adminDb, unitId) {
   const unitSpecific = await adminDb.collection("privateSettings").doc(unitId).get();
   if (unitSpecific.exists) return unitSpecific.data();
 
+  if (!legacySettingsAllowed(unitId, DEFAULT_UNIT_ID)) return {};
   const legacy = await adminDb.collection("privateSettings").doc("pms").get();
   return legacy.exists ? legacy.data() : {};
 }
@@ -419,7 +421,7 @@ async function markMissingExternalBookingsForReview(adminDb, unitId, sourceConfi
     const bookingUnitId = sanitizeUnitId(data?.unitId || DEFAULT_UNIT_ID) || DEFAULT_UNIT_ID;
     if (bookingUnitId !== unitId) continue;
     if (!data?.externalKey) continue;
-    if (!isActiveStatus(data?.status)) continue;
+    if (!isActiveStatus(data?.status) || String(data.checkOut || "") <= todayUtcDateString()) continue;
 
     previousActiveCount += 1;
 
@@ -431,7 +433,14 @@ async function markMissingExternalBookingsForReview(adminDb, unitId, sourceConfi
   let markedForReview = 0;
 
   for (const candidate of candidates) {
-    await candidate.ref.set(
+    const marked = await adminDb.runTransaction(async tx => {
+      const current = await tx.get(candidate.ref);
+      const data = current.data();
+      if (!current.exists || !isActiveStatus(data?.status) || data.externalKey !== candidate.data.externalKey ||
+          data.source !== sourceConfig.key || (data.unitId || DEFAULT_UNIT_ID) !== unitId ||
+          String(data.checkOut || "") <= todayUtcDateString() ||
+          (data.lastSeenInIcalAt?.toMillis?.() || 0) > (candidate.data.lastSeenInIcalAt?.toMillis?.() || 0)) return false;
+      tx.set(candidate.ref,
       {
         staleExternal: true,
         staleExternalSource: sourceConfig.key,
@@ -443,7 +452,9 @@ async function markMissingExternalBookingsForReview(adminDb, unitId, sourceConfi
       },
       { merge: true }
     );
-    markedForReview += 1;
+      return true;
+    });
+    if (marked) markedForReview += 1;
   }
 
   if (markedForReview > 0) {
@@ -503,7 +514,9 @@ export default async function handler(req, res) {
 
     const settings = await readPrivateSettings(adminDb, unit.id);
     const callMode = authResult.mode === "firebase" ? "manual" : "automatic";
+    const startedAt = new Date().toISOString();
     const totals = {
+      failedSources: 0,
       imported: 0,
       skippedNoUrl: 0,
       skippedInvalid: 0,
@@ -528,6 +541,7 @@ export default async function handler(req, res) {
         skippedIgnored: 0,
         skippedEcho: 0,
         urlPresent: Boolean(url),
+        state: url ? "running" : "not_configured",
         previousActiveCount: 0,
         staleCount: 0,
         staleRatio: 0,
@@ -538,7 +552,9 @@ export default async function handler(req, res) {
         continue;
       }
 
+      try {
       const icsText = await fetchIcs(url);
+      validateCalendarEnvelope(icsText);
       const rawEvents = parseIcsEvents(icsText);
       const echoEvents = rawEvents.filter((event) => isGeloneEchoEvent(event, sourceConfig));
       const importableRawEvents = rawEvents.filter((event) => !isGeloneEchoEvent(event, sourceConfig));
@@ -572,7 +588,8 @@ export default async function handler(req, res) {
 
       const activeExternalKeys = new Set(events.map((event) => event.externalKey));
 
-      if (rawEvents.length > 0) {
+      const invalidNonCancelled = importableRawEvents.filter(event => !isCancelledOrTransparent(event) && !normalizeExternalEvent(event, sourceConfig)).length;
+      if (invalidNonCancelled === 0) {
         const staleResult = await markMissingExternalBookingsForReview(
           adminDb,
           unit.id,
@@ -649,6 +666,7 @@ export default async function handler(req, res) {
             staleExternal: false,
             syncWarning: false,
             syncReviewRequired: false,
+            syncReviewReason: "",
             lastSeenInIcalAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           },
@@ -694,18 +712,30 @@ export default async function handler(req, res) {
         totals.movedNightsDeleted += movedDeleted;
         totals.sources[sourceConfig.key].movedNightsDeleted += movedDeleted;
       }
+      totals.sources[sourceConfig.key].state = invalidNonCancelled ? "warning" : "ok";
+      if (invalidNonCancelled) totals.sources[sourceConfig.key].warning = "Eventi non validi: verifica delle assenze sospesa.";
+      } catch (error) {
+        totals.failedSources++;
+        totals.sources[sourceConfig.key].state = "error";
+        totals.sources[sourceConfig.key].error = "Feed non leggibile o importazione incompleta. Controllare il portale e riprovare.";
+      }
     }
 
-    return json(res, 200, {
-      ok: true,
-      message: `Sincronizzazione completata. Importate/aggiornate ${totals.imported} prenotazioni.`,
-      totals,
+    const ok = totals.failedSources === 0;
+    const message = ok ? `Sincronizzazione completata. Importate/aggiornate ${totals.imported} prenotazioni.` :
+      "Sincronizzazione parziale o fallita: controlla lo stato di Booking e Airbnb.";
+    await adminDb.collection("maintenanceLogs").add({
+      type:"calendar_sync", action:"unit_calendar_sync_result", mode:callMode,
+      source:callMode === "manual" ? "admin_manual_sync" : "vercel_cron",
+      unitId:unit.id, unitName:unit.name || unit.id, ok, totals, message, startedAt,
+      finishedAt:new Date().toISOString(), createdAt:FieldValue.serverTimestamp(),
     });
+    return json(res, ok ? 200 : 502, {ok,message,unitId:unit.id,unitName:unit.name || unit.id,totals});
   } catch (error) {
     console.error("Errore sync calendars:", error);
     return json(res, 500, {
       ok: false,
-      message: error?.message || "Errore durante la sincronizzazione calendari.",
+      message: "Errore durante la sincronizzazione calendari. Controlla configurazione e log.",
     });
   }
 }
