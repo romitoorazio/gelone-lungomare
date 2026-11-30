@@ -1,6 +1,6 @@
-import { createDailyBackup } from "./_pmsBackup.js";
+import { createDailyBackup, inspectDailyBackup } from "./_pmsBackup.js";
 import syncCalendarsHandler from "./sync-calendars.js";
-import { FieldValue, getFirebaseAdminDb } from "./_firebaseAdmin.js";
+import { FieldValue, getFirebaseAdminDb, getFirebaseAdminAuth } from "./_firebaseAdmin.js";
 
 const BROTHER_ARRIVAL_EMAIL = "romitofrancesco1@gmail.com";
 const FALLBACK_ARRIVAL_EMAIL = "romitoorazio@gmail.com";
@@ -415,6 +415,8 @@ async function runArrivalReminder(options = {}) {
 }
 
 export default async function handler(req, res) {
+  const adminMode = String(req.query?.mode || "").trim();
+  if (["backup-status", "backup-run"].includes(adminMode)) return handleAdminBackup(req, res, adminMode);
   if (req.method !== "GET") {
     return json(res, 405, { ok: false, message: "Metodo non consentito." });
   }
@@ -606,3 +608,35 @@ export default async function handler(req, res) {
     });
   }
 }
+
+// Only Firebase admins may inspect or manually run backups; never return archive contents.
+async function handleAdminBackup(req, res, mode) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== (mode === "backup-status" ? "GET" : "POST")) {
+    return json(res, 405, { ok: false, state: "method_not_allowed" });
+  }
+  try {
+    const match = getHeader(req, "authorization").match(/^Bearer (\S+)$/);
+    if (!match) return json(res, 401, { ok: false, state: "unauthorized" });
+    let decoded;
+    try { decoded = await getFirebaseAdminAuth().verifyIdToken(match[1], true); }
+    catch { return json(res, 401, { ok: false, state: "unauthorized" }); }
+    if (decoded.email_verified !== true ||
+        !["romitoorazio@gmail.com", "romitofrancesco1@gmail.com"].includes(String(decoded.email || "").toLowerCase())) {
+      return json(res, 403, { ok: false, state: "forbidden" });
+    }
+    const adminDb = getFirebaseAdminDb();
+    const result = mode === "backup-status" ? await inspectDailyBackup(adminDb) : await createDailyBackup(adminDb);
+    if (mode === "backup-run" && !result.skipped) {
+      await adminDb.collection("maintenanceLogs").add({
+        type: "backup", action: "manual_backup", ...result,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return json(res, 200, result.skipped ? { ok: false, state: "not_configured" } : result);
+  } catch (error) {
+    console.error("PMS backup admin verification failed:", error?.code || "backup_error");
+    return json(res, 503, { ok: false, state: "verification_failed" });
+  }
+}
+

@@ -44,3 +44,17 @@ test("iCal import and Stripe payment conflict checks precede changes", () => {
   assert.match(source("api/stripe-webhook.js"), /payment_requires_review/);
   assert.doesNotMatch(source("src/booking-date-edit.mjs"), /guestName:/);
 });
+
+test("backup dashboard checks private archive without writing on GET", () => {
+  const cron = source("api/cron-sync-calendars.js");
+  const backup = source("api/_pmsBackup.js");
+  const admin = source("src/Admin.jsx");
+  assert.match(cron, /mode === "backup-status" \? "GET" : "POST"/);
+  assert.match(cron, /verifyIdToken\(match\[1\], true\)/);
+  assert.match(cron, /decoded.email_verified !== true/);
+  assert.match(cron, /mode === "backup-status" \? await inspectDailyBackup\(adminDb\) : await createDailyBackup\(adminDb\)/);
+  const readOnly = backup.slice(backup.indexOf("export async function inspectDailyBackup"), backup.indexOf("export async function createDailyBackup"));
+  assert.match(readOnly, /decodeValue\(doc.data, db\)/);
+  assert.doesNotMatch(readOnly, /\.save\(|\.set\(|\.update\(|\.delete\(/);
+  assert.match(admin, /Verifica backup di oggi/);
+});
