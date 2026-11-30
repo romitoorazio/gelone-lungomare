@@ -372,12 +372,12 @@ async function fetchIcs(url) {
 }
 
 async function readPrivateSettings(adminDb, unitId) {
+  if (legacySettingsAllowed(unitId, DEFAULT_UNIT_ID)) {
+    const primary = await adminDb.collection("privateSettings").doc("pms").get();
+    if (primary.exists) return primary.data();
+  }
   const unitSpecific = await adminDb.collection("privateSettings").doc(unitId).get();
-  if (unitSpecific.exists) return unitSpecific.data();
-
-  if (!legacySettingsAllowed(unitId, DEFAULT_UNIT_ID)) return {};
-  const legacy = await adminDb.collection("privateSettings").doc("pms").get();
-  return legacy.exists ? legacy.data() : {};
+  return unitSpecific.exists ? unitSpecific.data() : {};
 }
 
 async function deleteMovedNightsForBooking(adminDb, unitId, bookingId, previousCheckIn, previousCheckOut, currentNights, batch) {
