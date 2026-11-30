@@ -12,18 +12,8 @@ const createEnd = adminSource.indexOf("\n  async function createBlock(event)", c
 ensure(createStart >= 0 && createEnd > createStart, "Funzione createBooking non trovata");
 let createBlock = adminSource.slice(createStart, createEnd);
 
-if (!createBlock.includes("notifyInternal: true")) {
-  const marker = "      setNewBooking({";
-  ensure(createBlock.includes(marker), "Punto inserimento email prenotazione non trovato");
-  const emailCode = `      let guestEmailResult = { sent: false, reason: "Email ospite mancante." };\n      let internalEmailResult = { sent: false, reason: "Invio non eseguito." };\n\n      try {\n        const token = await getIdToken(user, true);\n        const emailResponse = await fetch("/api/send-confirmation-email", {\n          method: "POST",\n          headers: {\n            Authorization: "Bearer " + token,\n            "Content-Type": "application/json",\n          },\n          body: JSON.stringify({ bookingId: bookingRef.id, notifyInternal: true }),\n        });\n        const emailData = await emailResponse.json().catch(() => ({}));\n        if (emailResponse.ok && emailData?.ok) {\n          guestEmailResult = emailData.emailNotification || guestEmailResult;\n          internalEmailResult = emailData.internalEmailNotification || internalEmailResult;\n        } else {\n          internalEmailResult = { sent: false, reason: emailData?.message || "Errore invio email." };\n        }\n      } catch (emailError) {\n        console.error("Errore email nuova prenotazione:", emailError);\n        internalEmailResult = { sent: false, reason: emailError?.message || "Errore tecnico invio email." };\n      }\n\n`;
-  createBlock = createBlock.replace(marker, emailCode + marker);
-
-  createBlock = createBlock.replace(
-    '      setMessage("Prenotazione inserita e notti bloccate.");',
-    `      const guestStatus = guestEmailResult?.sent\n        ? "Email professionale inviata all'ospite."\n        : newBooking.guestEmail\n          ? "Email ospite non inviata: " + (guestEmailResult?.reason || "motivo non disponibile")\n          : "Email ospite non inviata perché manca l'indirizzo.";\n      const internalStatus = internalEmailResult?.sent\n        ? "Notifica inviata a Orazio e Francesco."\n        : "Notifica interna non inviata: " + (internalEmailResult?.reason || "motivo non disponibile");\n      setMessage("Prenotazione inserita e notti bloccate. " + guestStatus + " " + internalStatus);`
-  );
-
-  adminSource = adminSource.slice(0, createStart) + createBlock + adminSource.slice(createEnd);
+// No implicit guest or staff email on reservation creation.
+adminSource = adminSource.slice(0, createStart) + createBlock + adminSource.slice(createEnd);
 }
 
 adminSource = adminSource.replaceAll("/api/send-manual-booking-emails", "/api/send-confirmation-email");
