@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
 import { canConfirmManualBlock, confirmManualBlock } from "./confirm-manual-block.mjs";
+import { planningRange, planningCell, nextCalendarDay } from "./pms-planning.mjs";
 import { buildReconciliation, reconciliationFingerprint, calculateBookingEconomy, summarizeEconomy } from "./pms-economy.mjs";
 import {
   getIdToken,
@@ -598,6 +599,7 @@ export default function Admin() {
   const [authReady, setAuthReady] = useState(false);
   const [bookings, setBookings] = useState([]);
   const [allBookings, setAllBookings] = useState([]);
+  const [plannerBookingsVerified, setPlannerBookingsVerified] = useState(false);
   const [calendarLoaded, setCalendarLoaded] = useState({ units: false, bookings: false });
   const [units, setUnits] = useState(DEFAULT_UNITS);
   const [unitForm, setUnitForm] = useState(() => createUnitForm(DEFAULT_UNIT));
@@ -785,9 +787,12 @@ export default function Admin() {
       orderBy("checkIn", "asc")
     );
 
+    setPlannerBookingsVerified(false);
     const unsubscribeAllBookings = onSnapshot(
       allBookingsQuery,
+      { includeMetadataChanges: true },
       (snapshot) => {
+        setPlannerBookingsVerified(!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites);
         const rows = snapshot.docs.map((item) => ({
           id: item.id,
           ...item.data(),
@@ -797,6 +802,7 @@ export default function Admin() {
         setCalendarLoaded((prev) => ({ ...prev, bookings: true }));
       },
       (err) => {
+        setPlannerBookingsVerified(false);
         console.error("Errore lettura prenotazioni globali:", err);
         setCalendarLoaded((prev) => ({ ...prev, bookings: false }));
         setAllBookings([]);
@@ -1234,6 +1240,49 @@ export default function Admin() {
   const [availabilityMonth, setAvailabilityMonth] = useState(() => getToday().slice(0, 7));
   const [availabilitySelectedDate, setAvailabilitySelectedDate] = useState(() => getToday());
 
+  const [plannerLocks, setPlannerLocks] = useState({ month: "", ready: false, rows: [] });
+  const [plannerFocus, setPlannerFocus] = useState("");
+  useEffect(() => {
+    if (!isAdmin || activeTab !== "availability") return undefined;
+    const month = availabilityMonth || getToday().slice(0,7);
+    const {start,end} = planningRange(month);
+    setPlannerLocks({month,ready:false,rows:[]});
+    return onSnapshot(query(collection(db,"nights"),where("date",">=",start),where("date","<",end)),
+      {includeMetadataChanges:true},
+      snap => setPlannerLocks({month,ready:!snap.metadata.fromCache && !snap.metadata.hasPendingWrites,
+        rows:snap.docs.map(d=>({...d.data(),id:d.id}))}),
+      () => setPlannerLocks({month,ready:false,rows:[]}));
+  }, [isAdmin, activeTab, availabilityMonth]);
+  useEffect(() => {
+    if (activeTab === "calendar" && plannerFocus && selectedBooking?.id === plannerFocus) {
+      scrollToBookingSection("planner-booking-detail");
+      setPlannerFocus("");
+    }
+  }, [activeTab, plannerFocus, selectedBooking?.id]);
+
+  function openPlanningBooking(booking, unit) {
+    if (!booking?.id) return;
+    setSelectedUnitId(booking.unitId || unit.id);
+    setSelectedBookingId(booking.id);
+    setPlannerFocus(booking.id);
+    setActiveTab("calendar");
+  }
+  function preparePlanningAction(unit, date, kind) {
+    if (unit.active === false || !calendarLoaded.units || !calendarLoaded.bookings ||
+      !plannerBookingsVerified || plannerLocks.month !== date.slice(0,7) || !plannerLocks.ready ||
+      planningCell({bookings:allBookings,locks:plannerLocks.rows,unitId:unit.id,date,defaultUnitId:UNIT_ID,ready:true}).kind !== "free") {
+      setError("Disponibilità non verificata: aggiorna il calendario prima di procedere.");
+      return;
+    }
+    const end = nextCalendarDay(date);
+    setSelectedUnitId(unit.id);
+    setSelectedBookingId("");
+    if (kind === "new") setNewBooking({guestName:"",guestEmail:"",guestPhone:"",checkIn:date,checkOut:end,guests:1,source:"manual",status:"confirmed_direct",totalPrice:"",depositAmount:"",paymentStatus:"unpaid",welcomateStatus:"to_send",notes:""});
+    else setBlockForm({checkIn:date,checkOut:end,notes:""});
+    setActiveTab(kind);
+    setMessage("Alloggio e date precompilati. Controlla il periodo e salva per confermare.");
+  }
+
   const availabilityCalendar = useMemo(() => {
     const month = availabilityMonth || getToday().slice(0, 7);
     const selectedDate =
@@ -1248,51 +1297,19 @@ export default function Admin() {
       }))
       : [];
 
-    const monthStart = parseDateAsUTC(month + "-01");
-    const monthEnd = new Date(monthStart);
-    monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
-
-    const firstGridDay = new Date(monthStart);
-    const weekday = firstGridDay.getUTCDay() || 7;
-    firstGridDay.setUTCDate(firstGridDay.getUTCDate() - (weekday - 1));
-
-    const lastGridDay = new Date(monthEnd);
-    const lastWeekday = lastGridDay.getUTCDay() || 7;
-    lastGridDay.setUTCDate(lastGridDay.getUTCDate() + (7 - lastWeekday));
-
+    const range = planningRange(month);
+    const ready = plannerBookingsVerified && plannerLocks.month === month && plannerLocks.ready;
     const days = [];
-    const cursor = new Date(firstGridDay);
-
-    while (cursor < lastGridDay) {
-      const date = cursor.toISOString().slice(0, 10);
-      days.push({
-        date,
-        label: formatDate(date).slice(0, 5),
-        inMonth: date.startsWith(month),
-        isToday: date === getToday(),
-        isSelected: date === selectedDate,
-      });
-      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    for (let date=range.start; date<range.end; date=nextCalendarDay(date)) {
+      days.push({date,label:formatDate(date).slice(0,5),inMonth:date.startsWith(month),isToday:date===getToday(),isSelected:date===selectedDate});
     }
-
-    const activeBookings = allBookings.filter((booking) => {
-      const status = String(booking.status || "");
-      if (status === "cancelled") return false;
-      if (!booking.checkIn || !booking.checkOut) return false;
-      return String(booking.checkOut) >= month + "-01" && String(booking.checkIn) < monthEnd.toISOString().slice(0, 10);
-    });
-
-    const bookingForUnitDate = (unitId, date) => {
-      return (
-        activeBookings.find((booking) => {
-          const bookingUnitId = booking.unitId || UNIT_ID;
-          return (
-            bookingUnitId === unitId &&
-            String(booking.checkIn || "") <= date &&
-            String(booking.checkOut || "") > date
-          );
-        }) || null
-      );
+    const inspect = (unit,date) => planningCell({bookings:allBookings,locks:plannerLocks.rows,unitId:unit.id,date,defaultUnitId:UNIT_ID,ready});
+    const makeCell = (unit,date) => {
+      const result = inspect(unit,date);
+      const status = result.kind === "unknown" ? {label:"Da verificare",shortLabel:"N/D",className:"border-slate-300 bg-slate-50 text-slate-700",priority:5} :
+        result.kind === "conflict" ? {label:"Anomalia",shortLabel:"Verifica",className:"border-orange-400 bg-orange-50 text-orange-900",priority:6} :
+        getCellStatus(result.booking);
+      return {unit,...result,...status};
     };
 
     const getCellStatus = (booking) => {
@@ -1316,7 +1333,7 @@ export default function Admin() {
         };
       }
 
-      if (status === "pending_direct" || status === "pending") {
+      if (["pending_direct","pending","pending_payment"].includes(status)) {
         return {
           label: "Richiesta",
           shortLabel: "Rich.",
@@ -1334,30 +1351,21 @@ export default function Admin() {
     };
 
     const rows = days.map((day) => {
-      const cells = visibleUnits.map((unit) => {
-        const booking = bookingForUnitDate(unit.id, day.date);
-        const statusInfo = getCellStatus(booking);
-
-        return {
-          unit,
-          booking,
-          ...statusInfo,
-        };
-      });
+      const cells = visibleUnits.map(unit => makeCell(unit,day.date));
 
       return {
         ...day,
         cells,
-        occupiedCount: cells.filter((cell) => cell.booking && String(cell.booking.status || "") !== "blocked").length,
-        blockedCount: cells.filter((cell) => String(cell.booking?.status || "") === "blocked").length,
-        requestCount: cells.filter((cell) => ["pending_direct", "pending"].includes(String(cell.booking?.status || ""))).length,
-        freeCount: cells.filter((cell) => !cell.booking).length,
+        occupiedCount: cells.filter(cell => cell.kind === "booking" && cell.priority === 4).length,
+        blockedCount: cells.filter(cell => cell.kind === "booking" && cell.priority === 3).length,
+        requestCount: cells.filter(cell => cell.kind === "booking" && cell.priority === 2).length,
+        freeCount: cells.filter(cell => cell.kind === "free").length,
       };
     });
 
     const selectedRows = visibleUnits.map((unit) => {
-      const booking = bookingForUnitDate(unit.id, selectedDate);
-      const statusInfo = getCellStatus(booking);
+      const cell = makeCell(unit,selectedDate);
+      const booking = cell.booking;
       const totalPrice = Number(booking?.totalPrice || 0);
       const depositAmount = Number(booking?.depositAmount || 0);
       const paidAmount =
@@ -1368,9 +1376,7 @@ export default function Admin() {
             : 0;
 
       return {
-        unit,
-        booking,
-        ...statusInfo,
+        ...cell,
         totalPrice,
         depositAmount,
         paidAmount,
@@ -1382,10 +1388,11 @@ export default function Admin() {
     // Le bozze sono mostrate, ma escluse dalle disponibilità vendibili.
     const activeCells = monthRows.flatMap((row) => row.cells.filter((cell) => cell.unit.active !== false));
     const totalSlots = activeCells.length;
-    const occupiedSlots = activeCells.filter((cell) => cell.booking && !["blocked", "pending", "pending_direct"].includes(String(cell.booking.status || ""))).length;
-    const blockedSlots = activeCells.filter((cell) => String(cell.booking?.status || "") === "blocked").length;
-    const requestSlots = activeCells.filter((cell) => ["pending", "pending_direct"].includes(String(cell.booking?.status || ""))).length;
-    const freeSlots = Math.max(totalSlots - occupiedSlots - blockedSlots - requestSlots, 0);
+    const occupiedSlots = activeCells.filter(cell => cell.kind === "booking" && cell.priority === 4).length;
+    const blockedSlots = activeCells.filter(cell => cell.kind === "booking" && cell.priority === 3).length;
+    const requestSlots = activeCells.filter(cell => cell.kind === "booking" && cell.priority === 2).length;
+    const freeSlots = activeCells.filter(cell => cell.kind === "free").length;
+    const reviewSlots = activeCells.filter(cell => ["unknown","conflict"].includes(cell.kind)).length;
 
     return {
       month,
@@ -1398,10 +1405,10 @@ export default function Admin() {
         freeSlots,
         occupiedSlots,
         blockedSlots,
-        requestSlots,
+        requestSlots, reviewSlots, ready,
       },
     };
-  }, [allBookings, availabilityMonth, availabilitySelectedDate, units, calendarLoaded]);
+  }, [allBookings, availabilityMonth, availabilitySelectedDate, units, calendarLoaded, plannerLocks, plannerBookingsVerified]);
 
   const economyStats = useMemo(() => {
     const today = getToday();
@@ -5156,8 +5163,7 @@ wifiName: settings.wifiName || "",
                     </h2>
                     <p className="mt-3 max-w-3xl leading-7 text-white/80">
                       Vista professionale di disponibilità, occupazioni, richieste e blocchi.
-                      Clicca una data o una cella per leggere subito ospite, importo, pagamento,
-                      origine, telefono e stato WelcoMate.
+                      Clicca una prenotazione per aprirne i dettagli. Seleziona un giorno libero per creare una prenotazione o un blocco. Le anomalie tra prenotazioni e notti registrate non sono indicate come libere.
                     </p>
                   </div>
 
@@ -5225,8 +5231,10 @@ wifiName: settings.wifiName || "",
                   <StatCard title="Richieste" value={availabilityCalendar.stats.requestSlots} icon={RefreshCcw} subtitle="Da confermare" />
                   <StatCard title="Blocchi" value={availabilityCalendar.stats.blockedSlots} icon={Lock} subtitle="Non vendibili" />
                   <StatCard title="Alloggi" value={availabilityCalendar.units.length} icon={Building2} subtitle="Nel planning" />
+                  <StatCard title="Da verificare" value={availabilityCalendar.stats.reviewSlots} icon={Search} subtitle="Notti con anomalie o dati non pronti" />
                 </div>
 
+                {!availabilityCalendar.stats.ready && <p role="status" className="mt-3 rounded-xl bg-amber-50 p-3 text-amber-900">In attesa di verifica delle notti registrate. Le azioni sui giorni liberi sono sospese.</p>}
                 <div className="mt-5 flex flex-wrap items-center gap-3 text-xs font-bold">
                   <span className="rounded-full border border-green-200 bg-green-50 px-4 py-2 text-green-900">
                     Libero
@@ -5355,6 +5363,8 @@ wifiName: settings.wifiName || "",
                                       onClick={() => {
                                         setAvailabilitySelectedDate(row.date);
                                         setAvailabilityMonth(row.date.slice(0, 7));
+                                        if (cell.kind === "booking") openPlanningBooking(booking,cell.unit);
+                                        else scrollToBookingSection("planner-day-details");
                                       }}
                                       className={
                                         "min-h-[88px] w-full rounded-[1.2rem] border px-3 py-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md " +
@@ -5365,7 +5375,7 @@ wifiName: settings.wifiName || "",
                                         <div>
                                           <div className="text-sm font-black">{cell.label}</div>
                                           <div className="mt-1 text-[11px] font-bold opacity-70">
-                                            {booking ? sourceLabel : "Disponibile"}
+                                            {cell.kind === "free" ? "Disponibile" : cell.kind === "booking" ? sourceLabel : "Controllo necessario"}
                                           </div>
                                         </div>
 
@@ -5398,7 +5408,7 @@ wifiName: settings.wifiName || "",
                                         </div>
                                       ) : (
                                         <div className="mt-3 text-xs font-bold opacity-80">
-                                          Nessuna prenotazione o blocco.
+                                          {cell.kind === "free" ? "Seleziona per prenotare o bloccare." : "Non usare come disponibilità."}
                                         </div>
                                       )}
 
@@ -5419,7 +5429,7 @@ wifiName: settings.wifiName || "",
                   </div>
                 </div>
 
-                <div className="mt-8 grid gap-5 xl:grid-cols-[0.9fr_1.4fr]">
+                <div id="planner-day-details" className="mt-8 scroll-mt-32 grid gap-5 xl:grid-cols-[0.9fr_1.4fr]">
                   <div className="rounded-[1.8rem] border border-[#d8c7a6] bg-[#0a1d35] p-6 text-white shadow-sm">
                     <p className="text-xs uppercase tracking-[0.3em] text-[#f6d899]">
                       Giorno selezionato
@@ -5431,28 +5441,28 @@ wifiName: settings.wifiName || "",
                     <div className="mt-6 grid grid-cols-2 gap-3">
                       <div className="rounded-2xl bg-white/10 p-4">
                         <div className="text-3xl font-black">
-                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && !row.booking).length}
+                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.kind === "free").length}
                         </div>
                         <div className="text-sm text-white/70">Alloggi liberi</div>
                       </div>
 
                       <div className="rounded-2xl bg-white/10 p-4">
                         <div className="text-3xl font-black">
-                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.booking && !["blocked", "pending", "pending_direct"].includes(String(row.booking.status || ""))).length}
+                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.kind === "booking" && row.priority === 4).length}
                         </div>
                         <div className="text-sm text-white/70">Occupati</div>
                       </div>
 
                       <div className="rounded-2xl bg-white/10 p-4">
                         <div className="text-3xl font-black">
-                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.booking && ["pending_direct", "pending"].includes(String(row.booking.status || ""))).length}
+                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.kind === "booking" && row.priority === 2).length}
                         </div>
                         <div className="text-sm text-white/70">Richieste</div>
                       </div>
 
                       <div className="rounded-2xl bg-white/10 p-4">
                         <div className="text-3xl font-black">
-                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && String(row.booking?.status || "") === "blocked").length}
+                          {availabilityCalendar.selectedRows.filter((row) => row.unit.active !== false && row.kind === "booking" && row.priority === 3).length}
                         </div>
                         <div className="text-sm text-white/70">Blocchi</div>
                       </div>
@@ -5488,18 +5498,21 @@ wifiName: settings.wifiName || "",
                                     {row.unit.displayName}{row.unit.active === false ? " · BOZZA / NON PRENOTABILE" : ""}
                                   </p>
                                   <h4 className="mt-1 text-xl font-black">
-                                    {booking ? row.label : "Libero"}
+                                    {row.label}
                                   </h4>
                                 </div>
                                 <Pill className={row.className}>{row.label}</Pill>
                               </div>
                             </div>
 
-                            {!booking ? (
+                            {row.kind !== "booking" ? (
                               <div className="p-5">
-                                <div className="rounded-2xl bg-green-50 p-4 text-sm font-semibold leading-6 text-green-900">
-                                  Libero per questa data. Nessuna prenotazione o blocco registrato.
-                                </div>
+                                <p className="text-sm font-semibold">{row.kind === "free" ? "Nessuna prenotazione o notte attiva rilevata." : row.kind === "conflict" ? "Disallineamento tra prenotazioni e notti. Verificare prima di procedere." : "Disponibilità non verificata."}</p>
+                                {row.kind === "free" && row.unit.active !== false && <div className="mt-3 flex flex-wrap gap-2">
+                                  <SmallButton onClick={() => preparePlanningAction(row.unit,availabilityCalendar.selectedDate,"new")} className="bg-[#0a1d35] text-white">Nuova prenotazione</SmallButton>
+                                  <SmallButton onClick={() => preparePlanningAction(row.unit,availabilityCalendar.selectedDate,"block")} className="bg-[#9b6b25] text-white">Blocca date</SmallButton>
+                                </div>}
+                                {row.kind === "conflict" && row.matches.map(b => <div key={b.id} className="mt-2"><SmallButton onClick={() => openPlanningBooking(b,row.unit)} className="bg-[#0a1d35] text-white">Apri dettagli · {b.guestName || "Prenotazione"}</SmallButton></div>)}
                               </div>
                             ) : (
                               <div className="space-y-4 p-5 text-sm text-[#0a1d35]">
@@ -5526,18 +5539,7 @@ wifiName: settings.wifiName || "",
                                 )}
 
                                 <div className="flex flex-wrap gap-2">
-                                  {booking.status !== "blocked" && (
-                                    <SmallButton
-                                      onClick={() => {
-                                        setSelectedUnitId(booking.unitId || row.unit.id);
-                                        setSelectedBookingId(booking.id);
-                                        setActiveTab("calendar");
-                                      }}
-                                      className="bg-[#0a1d35] text-white"
-                                    >
-                                      Apri dettagli
-                                    </SmallButton>
-                                  )}
+                                  <SmallButton onClick={() => openPlanningBooking(booking,row.unit)} className="bg-[#0a1d35] text-white">Apri dettagli</SmallButton>
 
                                   {whatsappNumber && booking.status !== "blocked" && (
                                     <a
@@ -7688,7 +7690,7 @@ wifiName: settings.wifiName || "",
             </div>
 
             {selectedBooking && (
-              <div className="rounded-[2rem] border border-[#e4d8c2] bg-white p-6 shadow-sm">
+              <div id="planner-booking-detail" className="scroll-mt-32 rounded-[2rem] border border-[#e4d8c2] bg-white p-6 shadow-sm">
                 <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
                   <div>
                     <p className="text-sm uppercase tracking-[0.3em] text-[#9b6b25]">
