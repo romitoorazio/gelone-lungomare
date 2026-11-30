@@ -498,7 +498,7 @@ export default async function handler(req, res) {
 
     try {
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
     } catch (error) {
       console.warn("Errore salvataggio/invio alert sync:", error);
     }
@@ -545,7 +545,7 @@ export default async function handler(req, res) {
       };
 
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
 
       return json(res, 500, {
         ok: false,
@@ -605,7 +605,7 @@ export default async function handler(req, res) {
 
     try {
       await saveCronSyncLog(req, failureEntry);
-      await sendSyncFailureEmail(req, failureEntry);
+      // Nessun avviso email automatico: errore registrato nel PMS.
     } catch (logError) {
       console.warn("Errore salvataggio/invio alert sync:", logError);
     }
