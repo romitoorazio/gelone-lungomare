@@ -14,7 +14,6 @@ let createBlock = adminSource.slice(createStart, createEnd);
 
 // No implicit guest or staff email on reservation creation.
 adminSource = adminSource.slice(0, createStart) + createBlock + adminSource.slice(createEnd);
-}
 
 adminSource = adminSource.replaceAll("/api/send-manual-booking-emails", "/api/send-confirmation-email");
 fs.writeFileSync(adminPath, adminSource, "utf8");
