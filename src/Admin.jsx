@@ -3149,6 +3149,7 @@ wifiName: settings.wifiName || "",
       const data = await response.json().catch(() => null);
 
       if (!response.ok || !data?.ok) {
+        if (data?.totals) setSyncResult(data);
         setError(
           data?.message || "Errore durante la sincronizzazione dei calendari esterni."
         );
@@ -9362,6 +9363,28 @@ wifiName: settings.wifiName || "",
 
             <div className="rounded-[2rem] border border-[#e4d8c2] bg-white p-6 shadow-sm lg:col-span-2">
               <h2 className="font-serif text-3xl">Sincronizzazione calendari</h2>
+              <div className="mt-4 rounded-2xl border border-[#d7c49f] bg-[#faf6ee] p-4">
+                <h3 className="font-bold text-lg">Stato di tutti gli alloggi · Booking e Airbnb</h3>
+                <p className="mt-1 text-sm">Ultimo tentativo registrato per alloggio e portale. Assenze dal feed non liberano automaticamente le date. Il cron mantiene la frequenza giornaliera.</p>
+                <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {units.map(unit => {
+                    const log = syncLogs.find(l => l.action === "unit_calendar_sync_result" && l.unitId === unit.id);
+                    return <div key={unit.id} className="rounded-xl border bg-white p-3">
+                      <p className="font-bold">{unit.name}</p>
+                      <p className="text-xs">{log ? formatDateTime(log.createdAt) + " · " + (log.mode === "manual" ? "Manuale" : "Automatica") : "Nessun esito registrato"}</p>
+                      {[["booking_ical","Booking"],["airbnb_ical","Airbnb"]].map(([key,label]) => {
+                        const result = log?.totals?.sources?.[key];
+                        const status = !result ? "Da verificare" : result.state === "not_configured" ? "Link mancante" : result.state === "error" ? "Errore" : result.state === "warning" ? "Da controllare" : result.state === "ok" ? "Letto" : "Da verificare";
+                        return <div key={key} className="mt-2 border-t pt-2 text-sm"><strong>{label}: {status}</strong>
+                          {result && result.urlPresent && <p>{result.imported || 0} importate/aggiornate · {result.skippedConflict || 0} conflitti · {result.markedForReview || 0} assenze da verificare</p>}
+                          {result?.error && <p className="text-red-700">{result.error}</p>}
+                          {result?.warning && <p className="text-amber-800">{result.warning}</p>}
+                        </div>;
+                      })}
+                    </div>;
+                  })}
+                </div>
+              </div>
               <p className="mt-2 leading-7 text-[#555]">
                 Inserisci i link iCal di Booking e Airbnb. Il calendario del sito
                 Gelone esporta automaticamente le date occupate verso i portali.
@@ -9571,8 +9594,8 @@ wifiName: settings.wifiName || "",
                         }
                       />
                       <DetailRow
-                        label="Eventi rimossi dai portali"
-                        value={String(totals.cancelledStale ?? 0)}
+                        label="Eventi assenti da verificare (date mantenute)"
+                        value={String(totals.markedForReview ?? 0)}
                       />
                       <DetailRow
                         label="Notti spostate liberate"
@@ -9584,9 +9607,9 @@ wifiName: settings.wifiName || "",
                       />
                     </div>
 
-                    <div className="mt-4 rounded-2xl border border-green-200 bg-green-50 p-4 text-sm leading-6 text-green-900">
-                      Sincronizzazione completata correttamente. I conflitti protetti non sono errori:
-                      indicano date già occupate che il sistema non ha sovrascritto. Gli eventi ignorati sono prenotazioni iCal annullate manualmente dall'admin.
+                    <div className={"mt-4 rounded-2xl border p-4 text-sm leading-6 " + (syncResult.ok ? "border-green-200 bg-green-50 text-green-900" : "border-red-200 bg-red-50 text-red-900")}>
+                      {syncResult.ok ? "Sincronizzazione conclusa: controlla eventuali conflitti e assenze." : "Sincronizzazione parziale o fallita: controlla i risultati per portale."}
+                      Le date già occupate non vengono sovrascritte e le assenze non vengono cancellate automaticamente.
                     </div>
                   </div>
                 );
