@@ -599,6 +599,7 @@ export default function Admin() {
   const [authReady, setAuthReady] = useState(false);
   const [bookings, setBookings] = useState([]);
   const [allBookings, setAllBookings] = useState([]);
+  const [plannerBookingsVerified, setPlannerBookingsVerified] = useState(false);
   const [calendarLoaded, setCalendarLoaded] = useState({ units: false, bookings: false });
   const [units, setUnits] = useState(DEFAULT_UNITS);
   const [unitForm, setUnitForm] = useState(() => createUnitForm(DEFAULT_UNIT));
@@ -786,9 +787,12 @@ export default function Admin() {
       orderBy("checkIn", "asc")
     );
 
+    setPlannerBookingsVerified(false);
     const unsubscribeAllBookings = onSnapshot(
       allBookingsQuery,
+      { includeMetadataChanges: true },
       (snapshot) => {
+        setPlannerBookingsVerified(!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites);
         const rows = snapshot.docs.map((item) => ({
           id: item.id,
           ...item.data(),
@@ -798,6 +802,7 @@ export default function Admin() {
         setCalendarLoaded((prev) => ({ ...prev, bookings: true }));
       },
       (err) => {
+        setPlannerBookingsVerified(false);
         console.error("Errore lettura prenotazioni globali:", err);
         setCalendarLoaded((prev) => ({ ...prev, bookings: false }));
         setAllBookings([]);
@@ -1264,7 +1269,7 @@ export default function Admin() {
   }
   function preparePlanningAction(unit, date, kind) {
     if (unit.active === false || !calendarLoaded.units || !calendarLoaded.bookings ||
-      plannerLocks.month !== date.slice(0,7) || !plannerLocks.ready ||
+      !plannerBookingsVerified || plannerLocks.month !== date.slice(0,7) || !plannerLocks.ready ||
       planningCell({bookings:allBookings,locks:plannerLocks.rows,unitId:unit.id,date,defaultUnitId:UNIT_ID,ready:true}).kind !== "free") {
       setError("Disponibilità non verificata: aggiorna il calendario prima di procedere.");
       return;
@@ -1293,7 +1298,7 @@ export default function Admin() {
       : [];
 
     const range = planningRange(month);
-    const ready = plannerLocks.month === month && plannerLocks.ready;
+    const ready = plannerBookingsVerified && plannerLocks.month === month && plannerLocks.ready;
     const days = [];
     for (let date=range.start; date<range.end; date=nextCalendarDay(date)) {
       days.push({date,label:formatDate(date).slice(0,5),inMonth:date.startsWith(month),isToday:date===getToday(),isSelected:date===selectedDate});
@@ -1403,7 +1408,7 @@ export default function Admin() {
         requestSlots, reviewSlots, ready,
       },
     };
-  }, [allBookings, availabilityMonth, availabilitySelectedDate, units, calendarLoaded, plannerLocks]);
+  }, [allBookings, availabilityMonth, availabilitySelectedDate, units, calendarLoaded, plannerLocks, plannerBookingsVerified]);
 
   const economyStats = useMemo(() => {
     const today = getToday();
