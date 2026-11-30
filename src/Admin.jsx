@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { canEditBookingDates, rescheduleBooking } from "./booking-date-edit.mjs";
+import { buildReconciliation, reconciliationFingerprint, calculateBookingEconomy, summarizeEconomy } from "./pms-economy.mjs";
 import {
   getIdToken,
   onAuthStateChanged,
@@ -631,6 +632,8 @@ export default function Admin() {
   const [activityLogs, setActivityLogs] = useState([]);
   const [internalRecords, setInternalRecords] = useState([]);
   const [economyPeriod, setEconomyPeriod] = useState("all");
+  const [reconciliationBusy, setReconciliationBusy] = useState(false);
+  const [reconciliationFilter, setReconciliationFilter] = useState("all");
   const [economyDateFrom, setEconomyDateFrom] = useState("");
   const [economyDateTo, setEconomyDateTo] = useState("");
   const [internalRecordForm, setInternalRecordForm] = useState({
@@ -1539,6 +1542,30 @@ export default function Admin() {
     };
   }, [bookings, economyPeriod, economyDateFrom, economyDateTo]);
 
+  const reconciledEconomy = useMemo(() => {
+    const today = getToday();
+    const rows = allBookings.filter(b => selectedUnitId === "all" || !units.some(u => u.id === selectedUnitId) || (b.unitId || UNIT_ID) === selectedUnitId)
+      .filter(b => !["blocked","available","deleted"].includes(String(b.status || "").toLowerCase()))
+      .filter(b => {
+        const date = String(b.checkIn || "");
+        if (economyPeriod === "all") return true;
+        if (!date) return false;
+        if (economyPeriod === "today") return date === today;
+        if (economyPeriod === "month") return date.slice(0,7) === today.slice(0,7);
+        if (economyPeriod === "year") return date.slice(0,4) === today.slice(0,4);
+        return (!economyDateFrom || date >= economyDateFrom) && (!economyDateTo || date <= economyDateTo);
+      }).map(booking => ({ booking, ...calculateBookingEconomy(booking) }));
+    const byUnit = new Map();
+    for (const row of rows) {
+      const key = row.booking.unitId || UNIT_ID;
+      if (!byUnit.has(key)) byUnit.set(key, []);
+      byUnit.get(key).push(row);
+    }
+    return { rows, totals: summarizeEconomy(rows), units: Array.from(byUnit, ([id, group]) => ({
+      id, name: units.find(u => u.id === id)?.name || id, ...summarizeEconomy(group)
+    })) };
+  }, [allBookings, units, selectedUnitId, economyPeriod, economyDateFrom, economyDateTo]);
+
   function getBookingReadiness(booking) {
     if (!booking) {
       return {
@@ -2023,6 +2050,51 @@ export default function Admin() {
     setManualCopy({ title: "", text: "" });
   }
 
+  async function reconcileBookingEconomy(booking) {
+    if (reconciliationBusy || !booking?.id) return;
+    clearMessages();
+    const existing = booking.economyReconciliation || {};
+    const fields = [
+      ["received", "Incassi LORDI complessivi effettivamente ricevuti per questa prenotazione, inclusi tutti i canali e le caparre. NON aggiungere la caparra due volte.", "receivedCents"],
+      ["refunded", "Rimborsi effettivamente eseguiti (totale cumulativo).", "refundedCents"],
+      ["commission", "Commissioni effettive Booking, Airbnb e Stripe (totale cumulativo).", "commissionCents"],
+      ["maintenance", "Spese di manutenzione attribuite alla prenotazione.", "maintenanceCents"],
+      ["other", "Altre spese attribuite alla prenotazione, ESCLUSE pulizie e commissioni.", "otherCents"],
+    ];
+    const input = {};
+    for (const [key,label,stored] of fields) {
+      const value = window.prompt(label + "\nInserisci 0 solo se confermi che non ci sono importi.", Number.isSafeInteger(existing[stored]) ? (existing[stored]/100).toFixed(2).replace(".",",") : "");
+      if (value === null) return;
+      input[key] = value;
+    }
+    const reference = window.prompt("Riferimento contabile: estratto conto, ricevute o rendiconto del portale (senza dati di carte).", existing.reference || "");
+    if (reference === null) return;
+    input.reference = reference;
+    try {
+      const reconciliation = buildReconciliation(booking, input);
+      if (!window.confirm("Confermi questi totali cumulativi verificati? Non modificano lo stato del pagamento, non eseguono rimborsi e non cambiano le disponibilità.")) return;
+      setReconciliationBusy(true);
+      const ref = doc(db, "bookings", booking.id);
+      await runTransaction(db, async tx => {
+        const snapshot = await tx.get(ref);
+        if (!snapshot.exists()) throw new Error("Prenotazione non trovata.");
+        const current = snapshot.data();
+        if (reconciliationFingerprint(current) !== reconciliationFingerprint(booking) ||
+            JSON.stringify(current.economyReconciliation || null) !== JSON.stringify(booking.economyReconciliation || null)) {
+          throw new Error("Dati modificati nel frattempo: riapri la prenotazione e riconcilia nuovamente.");
+        }
+        tx.update(ref, { economyReconciliation: { ...reconciliation, updatedAt: serverTimestamp(), updatedBy: user?.email || "" } });
+        const auditRef = doc(collection(db, "maintenanceLogs"));
+        tx.set(auditRef, { type: "admin_activity", action: "economy_reconciled", bookingId: booking.id,
+          unitId: current.unitId || UNIT_ID, previous: current.economyReconciliation || null,
+          details: reconciliation, adminEmail: user?.email || "", createdAt: serverTimestamp() });
+      });
+      setMessage("Riconciliazione economica salvata. Nessun pagamento è stato eseguito.");
+    } catch (error) {
+      setError(error?.message || "Riconciliazione non salvata.");
+    } finally { setReconciliationBusy(false); }
+  }
+
   function exportEconomyCsv() {
     clearMessages();
 
@@ -2071,7 +2143,7 @@ export default function Admin() {
       headers.map(escapeCsv).join(";"),
       ...rows.map((booking) =>
         [
-          selectedUnit?.name || selectedUnitId,
+          bookingUnitLabel(booking),
           booking.guestName || "",
           booking.guestEmail || "",
           booking.guestPhone || "",
@@ -6704,11 +6776,54 @@ wifiName: settings.wifiName || "",
                 </div>
               </div>
 
+              <div className="mt-6 rounded-[1.5rem] border border-[#d7c49f] bg-[#faf6ee] p-5">
+                <h3 className="text-xl font-bold">Contabilità riconciliata</h3>
+                <p className="mt-2 text-sm leading-6">Totali cumulativi verificati dall'amministratore su ricevute o estratti conto. Il periodo segue la data di arrivo, non la data dei movimenti bancari. Le prenotazioni non riconciliate o da aggiornare non confluiscono negli incassi verificati.</p>
+                {!calendarLoaded.bookings ? <p role="alert" className="mt-3 text-red-800">Dati delle prenotazioni non caricati: riepilogo non disponibile.</p> : <>
+                  <div className="mt-4 grid gap-3 md:grid-cols-3">
+                    <DetailRow label="Ricavi prenotazioni confermate" value={formatEuro(reconciledEconomy.totals.revenue / 100)} />
+                    <DetailRow label="Incassi netti da rimborsi verificati" value={formatEuro(reconciledEconomy.totals.received / 100)} />
+                    <DetailRow label="Saldi verificati ancora aperti" value={formatEuro(reconciledEconomy.totals.due / 100)} />
+                    <DetailRow label="Commissioni registrate" value={formatEuro(reconciledEconomy.totals.commission / 100)} />
+                    <DetailRow label="Pulizie / manutenzione / altro" value={formatEuro((reconciledEconomy.totals.cleaning + reconciledEconomy.totals.maintenance + reconciledEconomy.totals.other) / 100)} />
+                    <DetailRow label="Margine sui movimenti registrati" value={formatEuro(reconciledEconomy.totals.margin / 100)} />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold">{reconciledEconomy.totals.verified} riconciliate · {reconciledEconomy.totals.unverified} da verificare · {reconciledEconomy.totals.missingCleaning} riconciliate senza costo pulizia registrato.</p>
+                  <p className="mt-1 text-sm text-[#555]">Il margine non è utile fiscale né risultato netto completo: non include costi generali non registrati, imposte o movimenti di altre prenotazioni. Zero verificato non significa necessariamente zero incassato.</p>
+                  <div className="mt-4 grid gap-3 md:grid-cols-2">
+                    {reconciledEconomy.units.map(unit => <div key={unit.id} className="rounded-xl border border-[#e4d8c2] bg-white p-4">
+                      <p className="font-bold">{unit.name}</p>
+                      <p className="mt-1 text-sm">Ricavi confermati: {formatEuro(unit.revenue/100)}</p>
+                      <p className="text-sm">Incassi verificati: {formatEuro(unit.received/100)} · Saldi: {formatEuro(unit.due/100)}</p>
+                      <p className="text-sm">Costi registrati: {formatEuro(unit.recordedCosts/100)} · Margine parziale: {formatEuro(unit.margin/100)}</p>
+                      <p className="text-xs text-[#555]">{unit.verified} verificate, {unit.unverified} da riconciliare</p>
+                    </div>)}
+                  </div>
+                  <label className="mt-5 block text-sm font-semibold">Stato riconciliazione
+                    <select className="ml-2 rounded-xl border border-[#d7c49f] bg-white p-2" value={reconciliationFilter} onChange={event => setReconciliationFilter(event.target.value)}>
+                      <option value="all">Tutte</option><option value="pending">Da verificare</option><option value="verified">Verificate</option>
+                    </select>
+                  </label>
+                  <div className="mt-3 space-y-2">
+                    {reconciledEconomy.rows.filter(row => reconciliationFilter === "all" || (reconciliationFilter === "verified" ? row.state === "verified" : row.state !== "verified")).map(row => (
+                      <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e4d8c2] bg-white p-3">
+                        <div className="min-w-0">
+                          <p className="font-semibold">{row.booking.guestName || "Prenotazione"} · {bookingUnitLabel(row.booking)}</p>
+                          <p className="text-sm">{formatDate(row.booking.checkIn)} · {row.state === "verified" ? "Riconciliata" : row.state === "stale" ? "Dati cambiati: riconciliare nuovamente" : "Non riconciliata"}</p>
+                          <p className="text-sm">{row.received === null ? "Incassi effettivi non verificati" : "Incassi netti: " + formatEuro(row.received/100)} · {row.due === null ? "Saldo non verificato / non applicabile" : "Saldo: " + formatEuro(row.due/100)}</p>
+                        </div>
+                        <SmallButton disabled={reconciliationBusy} onClick={() => reconcileBookingEconomy(row.booking)} className="bg-[#0a1d35] text-white">Riconcilia importi</SmallButton>
+                      </div>
+                    ))}
+                  </div>
+                </>}
+              </div>
+              <h3 className="mt-6 text-lg font-bold">Riepilogo operativo storico (importi stimati dallo stato pagamento)</h3>
               <div className="mt-6 grid gap-4 md:grid-cols-3">
-                <StatCard title="Incasso confermato" value={formatEuro(economyStats.confirmedRevenue)} icon={CreditCard} subtitle="Totale prenotazioni confermate" />
-                <StatCard title="Incassato" value={formatEuro(economyStats.collected)} icon={ShieldCheck} subtitle="Pagato o caparra ricevuta" />
-                <StatCard title="Saldo da incassare" value={formatEuro(economyStats.balanceDue)} icon={RefreshCcw} subtitle="Importi ancora aperti" />
-                <StatCard title="Caparre" value={formatEuro(economyStats.depositCollected)} icon={Lock} subtitle="Caparre registrate" />
+                <StatCard title="Ricavi confermati" value={formatEuro(economyStats.confirmedRevenue)} icon={CreditCard} subtitle="Totale prenotazioni confermate" />
+                <StatCard title="Incassato stimato" value={formatEuro(economyStats.collected)} icon={ShieldCheck} subtitle="Stima da stato pagamento, non riconciliata" />
+                <StatCard title="Saldo stimato" value={formatEuro(economyStats.balanceDue)} icon={RefreshCcw} subtitle="Da verificare con gli incassi effettivi" />
+                <StatCard title="Caparre stimate" value={formatEuro(economyStats.depositCollected)} icon={Lock} subtitle="Da stato pagamento e importo previsto" />
                 <StatCard title="Notti vendute" value={economyStats.soldNights} icon={CalendarDays} subtitle="Solo prenotazioni confermate" />
                 <StatCard title="Media/notte" value={formatEuro(economyStats.averageNight)} icon={Star} subtitle="Valore medio per notte" />
                 <StatCard title="Da incassare" value={economyStats.openBalanceCount} icon={Mail} subtitle="Prenotazioni con saldo aperto" />
