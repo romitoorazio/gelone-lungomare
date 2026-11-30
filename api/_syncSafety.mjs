@@ -32,3 +32,23 @@ export async function syncUnitBatch(ids, run, concurrency=3) {
   await Promise.all(Array.from({length:Math.min(concurrency,ids.length)},worker));
   return results;
 }
+
+/** Preserve the sole existing Booking connection; all other channels are opt-in. */
+export function channelAuthorized(settings, unitId, channel, defaultId="lunarossa1") {
+  if (!["booking","airbnb"].includes(channel)) return false;
+  const value=settings?.[channel+"IcalAuthorized"];
+  return typeof value==="boolean" ? value : unitId===defaultId && channel==="booking";
+}
+export function channelAutomatic(settings,unitId,channel,defaultId="lunarossa1") {
+  if (!channelAuthorized(settings,unitId,channel,defaultId)) return false;
+  const value=settings?.[channel+"IcalAutomatic"];
+  return typeof value==="boolean" ? value : unitId===defaultId && channel==="booking";
+}
+export async function readUnitSyncSettings(adminDb,unitId,defaultId="lunarossa1"){
+  if(unitId===defaultId){
+    const legacy=await adminDb.collection("privateSettings").doc("pms").get();
+    if(legacy.exists)return legacy.data();
+  }
+  const specific=await adminDb.collection("privateSettings").doc(unitId).get();
+  return specific.exists?specific.data():{};
+}
