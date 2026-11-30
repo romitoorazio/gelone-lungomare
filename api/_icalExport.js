@@ -197,7 +197,7 @@ function groupConsecutiveNights(nights) {
 function getSummary(group, unitName, includeGuestDetails = false) {
   const source = String(group.source || "").toLowerCase();
 
-  if (group.status === "blocked" || source === "manual_block" || source === "manual") {
+  if (group.status === "blocked" || (!group.status && ["manual", "manual_block"].includes(source))) {
     return `Bloccato - ${unitName}`;
   }
 
