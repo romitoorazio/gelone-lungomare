@@ -3509,7 +3509,7 @@ wifiName: settings.wifiName || "",
       setError("Numero ospiti non valido.");
       return;
     }
-    if (!window.confirm("Trasformare il blocco in prenotazione confermata? Le date restano occupate. Saranno utilizzati i dati ospite e il prezzo già salvati. Nessun pagamento o email verrà inviato automaticamente.")) return;
+    if (!window.confirm("Trasformare il blocco in prenotazione confermata? Le date restano occupate. Saranno utilizzati i dati ospite e il prezzo già salvati. Nessun pagamento sarà eseguito. Le email seguono le autorizzazioni salvate.")) return;
     setBookingDetailSaving(true);
     try {
       const unitId = booking.unitId || UNIT_ID;
@@ -3519,7 +3519,8 @@ wifiName: settings.wifiName || "",
         tx, bookingRef: doc(db, "bookings", booking.id), nightRef: date => doc(db, "nights", unitId + "_" + date),
         booking, unitId, nights, guests, auditRef, actor: user?.email || "", serverTimestamp,
       }));
-      const text = "Blocco trasformato in prenotazione confermata. Le date sono rimaste occupate.";
+      const notifications = await notifyBookingCreated(booking.id);
+      const text = "Blocco trasformato in prenotazione confermata. Le date sono rimaste occupate. " + (notifications.emailNotification?.sent ? "Conferma ospite inviata. " : "Conferma ospite non inviata. ") + (notifications.internalEmailNotification?.sent ? "Avviso staff inviato." : "Avviso staff non inviato.");
       setMessage(text);
       setBookingDetailFeedback({bookingId: booking.id, kind: "success", text});
     } catch (error) {
@@ -9424,7 +9425,7 @@ wifiName: settings.wifiName || "",
                 </div>
               </div>
               <p className="mt-2 leading-7 text-[#555]">
-                Solo i portali autorizzati per l'alloggio possono leggere o importare il calendario. L'importazione automatica è separata dall'autorizzazione. Le email si inviano soltanto con i pulsanti dedicati.
+                Solo i portali autorizzati per l'alloggio possono leggere o importare il calendario. L'importazione automatica è separata dall'autorizzazione. Le email automatiche seguono le autorizzazioni email salvate; le altre si inviano con i pulsanti dedicati.
               </p>
 
               <div className="mt-4 rounded-2xl border border-[#d7c49f] bg-white p-4">
