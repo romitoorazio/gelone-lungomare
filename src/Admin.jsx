@@ -1269,7 +1269,8 @@ export default function Admin() {
   }
   function preparePlanningAction(unit, date, kind) {
     if (unit.active === false || !calendarLoaded.units || !calendarLoaded.bookings ||
-      !plannerBookingsVerified || plannerLocks.month !== date.slice(0,7) || !plannerLocks.ready ||
+      !plannerBookingsVerified || plannerLocks.month !== availabilityMonth || !plannerLocks.ready ||
+      date < planningRange(availabilityMonth).start || date >= planningRange(availabilityMonth).end ||
       planningCell({bookings:allBookings,locks:plannerLocks.rows,unitId:unit.id,date,defaultUnitId:UNIT_ID,ready:true}).kind !== "free") {
       setError("Disponibilità non verificata: aggiorna il calendario prima di procedere.");
       return;
@@ -5163,7 +5164,7 @@ wifiName: settings.wifiName || "",
                     </h2>
                     <p className="mt-3 max-w-3xl leading-7 text-white/80">
                       Vista professionale di disponibilità, occupazioni, richieste e blocchi.
-                      Clicca una prenotazione per aprirne i dettagli. Seleziona un giorno libero per creare una prenotazione o un blocco. Le anomalie tra prenotazioni e notti registrate non sono indicate come libere.
+                      Clicca una cella libera per aprire direttamente la nuova prenotazione. Usa Blocca date per un blocco. Tutti gli alloggi sono disponibili anche nelle azioni rapide qui sotto.
                     </p>
                   </div>
 
@@ -5256,7 +5257,7 @@ wifiName: settings.wifiName || "",
 
               <div className="p-5">
                 {/* Su iPhone il planning presenta le schede verticali degli alloggi invece della tabella. */}
-                <div className="mb-4 rounded-2xl border border-[#d8c7a6] bg-[#faf6ee] p-4 md:hidden">
+                <div id="planner-quick-actions" className="mb-4 scroll-mt-32 rounded-2xl border border-[#d8c7a6] bg-[#faf6ee] p-4">
                   <p className="font-bold">Tutti gli alloggi per giorno</p>
                   <p className="mt-1 text-sm text-[#555]">Incluse le unità in bozza, chiaramente contrassegnate.</p>
                   <div className="mt-3 flex items-center gap-2">
@@ -5286,11 +5287,27 @@ wifiName: settings.wifiName || "",
                       }}
                       className="rounded-xl border border-[#d8c7a6] bg-white px-3 py-3 font-bold">→</button>
                   </div>
-                  <p className="mt-3 text-sm font-bold">{availabilityCalendar.units.length} alloggi registrati: consulta le schede qui sotto.</p>
+                  <p className="mt-3 text-sm font-bold">{availabilityCalendar.units.length} alloggi registrati · azioni per il {formatDate(availabilityCalendar.selectedDate)}</p>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+                    {availabilityCalendar.selectedRows.map(row => (
+                      <div key={row.unit.id} className={"min-w-0 rounded-xl border p-3 " + row.className}>
+                        <p className="font-bold break-words">{row.unit.name || row.unit.displayName}</p>
+                        {row.unit.displayName !== row.unit.name && <p className="text-xs">{row.unit.displayName}</p>}
+                        <p className="mt-1 text-sm">{row.unit.active === false ? "Non attivo / bozza" : row.label}</p>
+                        {row.kind === "free" && row.unit.active !== false ? <div className="mt-2 flex flex-wrap gap-2">
+                          <SmallButton onClick={() => preparePlanningAction(row.unit,availabilityCalendar.selectedDate,"new")} className="bg-[#0a1d35] text-white">Nuova prenotazione</SmallButton>
+                          <SmallButton onClick={() => preparePlanningAction(row.unit,availabilityCalendar.selectedDate,"block")} className="bg-[#9b6b25] text-white">Blocca date</SmallButton>
+                        </div> : row.kind === "booking" ? <div className="mt-2"><SmallButton onClick={() => openPlanningBooking(row.booking,row.unit)} className="bg-[#0a1d35] text-white">Apri dettagli</SmallButton></div> :
+                          row.kind === "conflict" ? <p className="mt-2 text-xs">Controlla il disallineamento prima di prenotare.</p> :
+                          row.kind === "unknown" ? <p className="mt-2 text-xs">In attesa di verifica Firebase.</p> : null}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="hidden overflow-hidden rounded-[1.8rem] border border-[#d8c7a6] bg-white md:block">
-                  <div className="max-h-[640px] overflow-auto">
-                    <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-left text-sm">
+                <div className="pms-planning-desktop hidden min-w-0 max-w-full rounded-[1.8rem] border border-[#d8c7a6] bg-white md:block">
+                  <p className="px-3 py-2 text-xs text-[#555]">Scorri orizzontalmente se necessario: tutti gli alloggi sono elencati anche nelle azioni rapide sopra.</p>
+                  <div className="pms-planning-scroll max-h-[640px] overflow-auto" tabIndex={0} aria-label="Calendario di tutti gli alloggi">
+                    <table className="pms-planning-table w-full border-separate border-spacing-0 text-left text-sm" style={{minWidth: 105 + availabilityCalendar.units.length * 140}}>
                       <thead>
                         <tr className="sticky top-0 z-20 bg-[#0a1d35] text-white shadow">
                           <th className="sticky left-0 z-30 w-36 bg-[#0a1d35] px-4 py-4">
@@ -5298,10 +5315,10 @@ wifiName: settings.wifiName || "",
                           </th>
 
                           {availabilityCalendar.units.map((unit) => (
-                            <th key={unit.id} className="min-w-[210px] px-4 py-4">
+                            <th key={unit.id} className="min-w-[140px] px-2 py-3">
                               <div className="flex items-center gap-2">
                                 <Building2 size={16} className="text-[#f6d899]" />
-                                <span className="font-bold">{unit.displayName}{unit.active === false ? " (BOZZA / NON ATTIVA)" : ""}</span>
+                                <span className="font-bold break-words">{unit.name || unit.displayName}{unit.active === false ? " (BOZZA)" : ""}</span>
                               </div>
                             </th>
                           ))}
@@ -5328,6 +5345,7 @@ wifiName: settings.wifiName || "",
                                   onClick={() => {
                                     setAvailabilitySelectedDate(row.date);
                                     setAvailabilityMonth(row.date.slice(0, 7));
+                                    scrollToBookingSection("planner-quick-actions");
                                   }}
                                   className={
                                     "w-full rounded-2xl px-3 py-3 text-left transition " +
@@ -5364,7 +5382,8 @@ wifiName: settings.wifiName || "",
                                         setAvailabilitySelectedDate(row.date);
                                         setAvailabilityMonth(row.date.slice(0, 7));
                                         if (cell.kind === "booking") openPlanningBooking(booking,cell.unit);
-                                        else scrollToBookingSection("planner-day-details");
+                                        else if (cell.kind === "free" && cell.unit.active !== false) preparePlanningAction(cell.unit,row.date,"new");
+                                        else scrollToBookingSection("planner-quick-actions");
                                       }}
                                       className={
                                         "min-h-[88px] w-full rounded-[1.2rem] border px-3 py-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md " +
@@ -5408,7 +5427,7 @@ wifiName: settings.wifiName || "",
                                         </div>
                                       ) : (
                                         <div className="mt-3 text-xs font-bold opacity-80">
-                                          {cell.kind === "free" ? "Seleziona per prenotare o bloccare." : "Non usare come disponibilità."}
+                                          {cell.kind === "free" && cell.unit.active !== false ? "+ Nuova prenotazione" : cell.kind === "free" ? "Unità non attiva" : "Non usare come disponibilità."}
                                         </div>
                                       )}
 
@@ -5418,6 +5437,10 @@ wifiName: settings.wifiName || "",
                                         </div>
                                       )}
                                     </button>
+                                    {cell.kind === "free" && cell.unit.active !== false && (
+                                      <button type="button" className="mt-1 w-full rounded-lg border border-[#d7c49f] bg-white px-2 py-1 text-xs font-bold text-[#0a1d35]"
+                                        onClick={() => preparePlanningAction(cell.unit,row.date,"block")}>Blocca date</button>
+                                    )}
                                   </td>
                                 );
                               })}

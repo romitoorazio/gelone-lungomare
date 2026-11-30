@@ -675,3 +675,38 @@
   }
   .pms-admin .pms-bookings-table tbody tr:hover { background: #faf6ee; }
 }
+
+/* Desktop planning: avoid clipping the last apartment, including at browser zoom. */
+@media (min-width: 768px) {
+  .pms-admin .pms-planning-desktop,
+  .pms-admin .pms-planning-scroll {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .pms-admin .pms-planning-scroll {
+    overflow: auto;
+    scrollbar-width: auto;
+    scrollbar-gutter: stable;
+  }
+  .pms-admin .pms-planning-table {
+    table-layout: fixed;
+    font-size: .82rem;
+  }
+  .pms-admin .pms-planning-table th:first-child,
+  .pms-admin .pms-planning-table td:first-child {
+    width: 105px;
+    min-width: 105px;
+    padding: .35rem;
+  }
+  .pms-admin .pms-planning-table th:not(:first-child),
+  .pms-admin .pms-planning-table td:not(:first-child) {
+    padding: .35rem;
+    overflow-wrap: anywhere;
+  }
+  .pms-admin .pms-planning-table td button {
+    min-width: 0;
+    max-width: 100%;
+    padding: .4rem;
+  }
+}
