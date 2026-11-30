@@ -1,3 +1,4 @@
+import { permittedEmail } from "./_emailPolicy.mjs";
 import crypto from "crypto";
 import { getFirebaseAdminDb, FieldValue } from "./_firebaseAdmin.js";
 import { DEFAULT_UNIT_ID, bookingUnitId, getPublicUnitConfig } from "./_units.js";
@@ -595,8 +596,8 @@ export default async function handler(req, res) {
     });
 
     const savedBooking = { ...bookingData, bookingId: bookingRef.id };
-    const emailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
-    const guestEmailResult = {sent:false,reason:"Invio manuale richiesto dal gestore."};
+    const emailResult = await permittedEmail(adminDb,"staffNewBooking",()=>sendNotificationEmail(savedBooking,unit));
+    const guestEmailResult = await permittedEmail(adminDb,"guestRequest",()=>sendGuestRequestEmail(savedBooking,unit));
 
     return res.status(201).json({
       ok: true,
