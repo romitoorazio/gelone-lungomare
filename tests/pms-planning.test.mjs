@@ -36,3 +36,16 @@ test("planning actions only prefill forms and retain transaction checks",()=>{
  assert.match(src,/id="planner-booking-detail"/);
  assert.match(src,/plannerLocks\.ready/);
 });
+
+test("desktop has all-unit quick actions and direct free-cell booking",()=>{
+ const src=fs.readFileSync(new URL("../src/Admin.jsx",import.meta.url),"utf8");
+ const quick=src.slice(src.indexOf('id="planner-quick-actions"'),src.indexOf('className="pms-planning-desktop'));
+ assert.match(quick,/availabilityCalendar.selectedRows.map/);
+ assert.match(quick,/row.unit.name/);
+ assert.match(quick,/preparePlanningAction\(row.unit,availabilityCalendar.selectedDate,"new"\)/);
+ assert.match(quick,/row.kind === "free" && row.unit.active !== false/);
+ assert.doesNotMatch(quick,/md:hidden/);
+ assert.match(src,/cell.kind === "free" && cell.unit.active !== false\) preparePlanningAction\(cell.unit,row.date,"new"\)/);
+ assert.match(src,/preparePlanningAction\(cell.unit,row.date,"block"\)/);
+ assert.match(src,/minWidth: 105 \+ availabilityCalendar.units.length \* 140/);
+});
